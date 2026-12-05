@@ -421,7 +421,6 @@ private fun Dashboard(player: Player, session: SessionModel) {
     var sentAt by remember { mutableStateOf<java.time.Instant?>(null) }
     var progressionPage by rememberSaveable { mutableStateOf<ProgressionPage?>(null) }
     var demoEnergy by rememberSaveable { mutableIntStateOf(5) }
-    var demoPoints by rememberSaveable { mutableIntStateOf(0) }
     var demoMarks by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val notices = remember { mutableStateListOf<DuelNotice>() }
     val fingerprints = remember { mutableMapOf<Int, String>() }
@@ -544,14 +543,13 @@ private fun Dashboard(player: Player, session: SessionModel) {
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 when {
                     detail != null -> {
-                        BackLink(if (detail == ProgressionPage.Notices) "Volver" else "Volver a Inicio") { progressionPage = null }
+                        if (detail != ProgressionPage.Missions) {
+                            BackLink(if (detail == ProgressionPage.Notices) "Volver" else "Volver a Inicio") { progressionPage = null }
+                        }
                         when (detail) {
                             ProgressionPage.Energy -> EnergyCheckout(demoEnergy) { demoEnergy += it }
-                            ProgressionPage.Missions -> MissionCatalog(player, session, demoPoints, demoMarks.toSet()) { key, points ->
-                                if (key !in demoMarks) {
-                                    demoMarks = ArrayList(demoMarks + key)
-                                    demoPoints += points
-                                }
+                            ProgressionPage.Missions -> MissionCatalog(player, session, demoMarks.toSet(), goBack = { progressionPage = null }) { key ->
+                                if (key !in demoMarks) demoMarks = ArrayList(demoMarks + key)
                             }
                             ProgressionPage.Notices -> NotificationInbox(notices, foreground, { openNotice(it) }, {
                                 for (index in notices.indices) notices[index] = notices[index].copy(read = true)
@@ -1541,11 +1539,25 @@ private enum class MissionStatus(val label: String) {
     Unavailable("Validación pendiente"),
 }
 
-private data class Mission(val id: String, val title: String, val detail: String, val points: Int, val status: MissionStatus)
+private data class Mission(val id: String, val title: String, val detail: String, val points: Int, val status: MissionStatus) {
+    val cardTitle: String
+        get() = when (id) {
+            "H03" -> "Primer duelo"
+            "H01" -> "Verifica tu celular"
+            "H02" -> "Estilo de juego"
+            else -> title
+        }
+}
 
 @Composable
-private fun MissionCatalog(player: Player, session: SessionModel, points: Int, marked: Set<String>,
-    simulate: (String, Int) -> Unit) {
+private fun MissionCatalog(player: Player, session: SessionModel, marked: Set<String>,
+    goBack: () -> Unit, simulate: (String) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val claims = remember(context, player.id) {
+        context.getSharedPreferences("tennisduels.demo.claims.${player.id}", android.content.Context.MODE_PRIVATE)
+    }
+    var claimed by remember(claims) { mutableStateOf(claims.all.mapValues { it.value as? Int ?: 0 }) }
+    var detailId by rememberSaveable { mutableStateOf<String?>(null) }
     val zone = remember { java.time.ZoneId.of("America/Lima") }
     val date by produceState(initialValue = java.time.LocalDate.now(zone), key1 = zone) {
         while (true) {
@@ -1591,8 +1603,17 @@ private fun MissionCatalog(player: Player, session: SessionModel, points: Int, m
     val tested = current.count { "$period-${it.id}" in marked }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Label(if (isDaily) "Retos diarios" else "Hitos", 26, Ink, FontWeight.Black,
-            Modifier.semantics { heading() })
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = goBack)
+                .semantics { contentDescription = "Volver a Inicio" }, contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(16.dp)) {
+                    drawLine(Purple, Offset(size.width * .65f, 0f), Offset(size.width * .25f, center.y), 2.dp.toPx())
+                    drawLine(Purple, Offset(size.width * .25f, center.y), Offset(size.width * .65f, size.height), 2.dp.toPx())
+                }
+            }
+            Label(if (isDaily) "Retos diarios" else "Hitos", 26, Ink, FontWeight.Black,
+                Modifier.semantics { heading() })
+        }
         Row(Modifier.fillMaxWidth().background(Glass.copy(alpha = .50f), RoundedCornerShape(16.dp))
             .padding(4.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             MissionBoard.entries.forEach { option ->
@@ -1605,7 +1626,7 @@ private fun MissionCatalog(player: Player, session: SessionModel, points: Int, m
                 }
             }
         }
-        MissionProgress(current.size, complete, tested, points, isDaily)
+        MissionProgress(current.size, complete, tested, claimed.values.sum(), isDaily)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val columns = if (maxWidth >= 312.dp && LocalDensity.current.fontScale < 1.3f) 2 else 1
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1613,7 +1634,15 @@ private fun MissionCatalog(player: Player, session: SessionModel, points: Int, m
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         row.forEach { mission ->
                             val key = "$period-${mission.id}"
-                            MissionCard(mission, key in marked, Modifier.weight(1f)) { simulate(key, mission.points) }
+                            val redeemed = key in claimed
+                            val unlocked = redeemed || mission.status == MissionStatus.Complete || key in marked
+                            MissionCard(mission, unlocked, redeemed, columns == 2, Modifier.weight(1f),
+                                openDetails = { detailId = mission.id }) {
+                                if (unlocked && !claims.contains(key)) {
+                                    claims.edit().putInt(key, mission.points).apply()
+                                    claimed = claimed + (key to mission.points)
+                                }
+                            }
                         }
                         if (row.size < columns) Spacer(Modifier.weight(1f))
                     }
@@ -1625,55 +1654,182 @@ private fun MissionCatalog(player: Player, session: SessionModel, points: Int, m
             Label("Actualizar progreso", 14, Purple, FontWeight.Black)
         }
     }
-}
-
-@Composable
-private fun MissionProgress(total: Int, complete: Int, tested: Int, points: Int, daily: Boolean) {
-    Sheet(Modifier.fillMaxWidth(), radius = 20.dp) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.clearAndSetSemantics { contentDescription = "$complete de $total completados" },
-                horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Label("$complete de $total", 18, Purple, FontWeight.Black)
-                Label("completados", 14)
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                repeat(total) { index ->
-                    val tint = if (index < complete) Purple else Lilac
-                    Box(Modifier.weight(1f).height(6.dp).background(tint, CircleShape))
+    current.firstOrNull { it.id == detailId }?.let { mission ->
+        val key = "$period-${mission.id}"
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { detailId = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(Modifier.fillMaxSize(), color = Color.White) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    BackLink("Volver") { detailId = null }
+                    Label(mission.title, 24, Ink, FontWeight.Black, Modifier.semantics { heading() })
+                    Label(mission.detail, 15, Slate, FontWeight.Normal)
+                    if (mission.status != MissionStatus.Complete && key !in marked && key !in claimed) {
+                        Primary("Simular finalización", true) {
+                            simulate(key)
+                            detailId = null
+                        }
+                    }
                 }
-            }
-            Label(if (daily) "Se renuevan a medianoche (Lima)" else "Se completan una sola vez", 12, Slate, FontWeight.Normal)
-            if (tested > 0 || points > 0) {
-                Label("Prueba: $tested de $total simulados · $points pts acumulados", 12, Slate)
             }
         }
     }
 }
 
 @Composable
-private fun MissionCard(mission: Mission, simulated: Boolean, modifier: Modifier, simulate: () -> Unit) {
-    Sheet(modifier, radius = 21.dp) {
-        Column(Modifier.fillMaxWidth().padding(4.dp)) {
-            MissionIllustration(MissionArt.forMission(mission.id))
-            Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Label(mission.title, 15, Ink, FontWeight.Black)
-                Label(mission.detail, 12, Slate, FontWeight.Normal)
-                Label(mission.status.label, 11, Slate)
-                Label("+${mission.points} pts", 13, Purple, FontWeight.Black,
-                    Modifier.clearAndSetSemantics { contentDescription = "${mission.points} puntos de ranking" }
-                        .background(Lilac.copy(alpha = .68f), CircleShape).padding(horizontal = 8.dp, vertical = 4.dp))
-                if (simulated) {
-                    Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
-                        Label("✓ Simulado", 13, Purple, FontWeight.Black)
-                    }
-                } else {
-                    Box(Modifier.heightIn(min = 48.dp)
-                        .clickable(role = Role.Button, onClickLabel = "Simular finalización de ${mission.title}", onClick = simulate),
-                        contentAlignment = Alignment.CenterStart) {
-                        Label("Simular", 13, Purple, FontWeight.Black)
+private fun MissionProgress(total: Int, complete: Int, tested: Int, points: Int, daily: Boolean) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.clearAndSetSemantics { contentDescription = "$complete de $total completados" },
+            horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+            Label("$complete de $total", 18, Purple, FontWeight.Black)
+            Label("completados", 14)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            repeat(total) { index ->
+                val tint = if (index < complete) Purple else Lilac
+                Box(Modifier.weight(1f).height(6.dp).background(tint, CircleShape))
+            }
+        }
+        Label(if (daily) "Se renuevan a medianoche (Lima)" else "Se completan una sola vez", 12, Slate, FontWeight.Normal)
+        if (tested > 0 || points > 0) {
+            Label("Prueba: $tested de $total simulados · $points pts canjeados", 12, Slate)
+        }
+    }
+}
+
+@Composable
+private fun MissionCard(mission: Mission, unlocked: Boolean, claimed: Boolean, compact: Boolean,
+    modifier: Modifier, openDetails: () -> Unit, claim: () -> Unit) {
+    val shape = RoundedCornerShape(20.dp)
+    val canClaim = unlocked && !claimed
+    Column(modifier.clip(shape).background(Color.White).border(1.dp, Lilac, shape).padding(9.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Ver detalle", onClick = openDetails)
+            .semantics {
+                contentDescription = "${mission.title}, ${if (unlocked) "Completado" else mission.status.label}, ${mission.points} puntos"
+            }) {
+            Column(Modifier.fillMaxWidth()) {
+                Box(Modifier.fillMaxWidth().padding(top = 14.dp).clearAndSetSemantics {}) {
+                    if (mission.id.startsWith("H")) {
+                        MilestoneIllustration(mission.id, unlocked)
+                    } else {
+                        MissionIllustration(MissionArt.forMission(mission.id), unlocked)
                     }
                 }
+                Box(Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(min = 36.dp).clearAndSetSemantics {},
+                    contentAlignment = Alignment.Center) {
+                    Text(mission.cardTitle, color = Ink, fontFamily = Nunito, fontWeight = FontWeight.Black,
+                        fontSize = 14.sp, lineHeight = 17.sp, maxLines = if (compact) 2 else Int.MAX_VALUE,
+                        minLines = if (compact) 2 else 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                }
+            }
+            Box(Modifier.align(Alignment.TopEnd).size(34.dp).background(if (unlocked) Lilac else Color(0xFFEBEBEB), CircleShape)
+                .clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                Label(mission.points.toString(), 14, if (unlocked) Purple else Slate, FontWeight.Black)
+            }
+        }
+        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+            .background(if (canClaim) Purple else Color(0xFFE8E8E8))
+            .clickable(enabled = canClaim, role = Role.Button, onClick = claim).padding(horizontal = 4.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center) {
+            Label(if (claimed) "Canjeados" else "Canjear puntos", 13, if (canClaim) Color.White else Slate, FontWeight.Black,
+                align = TextAlign.Center)
+        }
+    }
+}
+
+@Composable
+private fun MilestoneIllustration(id: String, unlocked: Boolean) {
+    Canvas(Modifier.fillMaxWidth().height(124.dp)) {
+        val factor = minOf(size.width, size.height) / 120f
+        val origin = Offset((size.width - 120 * factor) / 2, (size.height - 120 * factor) / 2)
+        fun color(argb: Long): Color {
+            val paint = Color(argb)
+            if (unlocked) return paint
+            val gray = .22f * paint.red + .70f * paint.green + .08f * paint.blue
+            return Color(gray, gray, gray)
+        }
+        fun ellipse(x: Float, y: Float, w: Float, h: Float, argb: Long) {
+            drawOval(color(argb), origin + Offset(x * factor, y * factor), Size(w * factor, h * factor))
+        }
+        fun rounded(x: Float, y: Float, w: Float, h: Float, r: Float, argb: Long) {
+            drawRoundRect(color(argb), origin + Offset(x * factor, y * factor), Size(w * factor, h * factor),
+                CornerRadius(r * factor))
+        }
+        fun path(points: List<Offset>, closed: Boolean) = Path().apply {
+            val first = origin + points.first() * factor
+            moveTo(first.x, first.y)
+            points.drop(1).forEach { point ->
+                val current = origin + point * factor
+                lineTo(current.x, current.y)
+            }
+            if (closed) close()
+        }
+        fun polygon(argb: Long, points: List<Offset>) {
+            drawPath(path(points, true), color(argb))
+        }
+        fun stroke(argb: Long, width: Float, points: List<Offset>) {
+            drawPath(path(points, false), color(argb), style = Stroke(width * factor))
+        }
+
+        when (id) {
+            "H03" -> {
+                ellipse(18f, 104f, 84f, 10f, 0xFFF2E8FD)
+                polygon(0xFF492194, listOf(Offset(19f, 10f), Offset(48f, 10f), Offset(72f, 49f), Offset(47f, 59f)))
+                polygon(0xFF712ADE, listOf(Offset(69f, 10f), Offset(101f, 10f), Offset(74f, 59f), Offset(49f, 59f)))
+                polygon(0xFF9E61F0, listOf(Offset(77f, 10f), Offset(90f, 10f), Offset(65f, 53f), Offset(58f, 48f)))
+                polygon(0xFF8851D9, listOf(Offset(25f, 10f), Offset(35f, 10f), Offset(59f, 51f), Offset(51f, 55f)))
+                rounded(45f, 51f, 30f, 10f, 4f, 0xFF9C6216)
+                stroke(0xFFD18B29, 2.0f, listOf(Offset(29f, 99f), Offset(20f, 88f), Offset(15f, 74f), Offset(16f, 64f)))
+                stroke(0xFFD18B29, 2.0f, listOf(Offset(91f, 99f), Offset(100f, 88f), Offset(105f, 74f), Offset(104f, 64f)))
+                ellipse(12f, 62f, 7f, 12f, 0xFFE9A836)
+                ellipse(10f, 73f, 7f, 12f, 0xFFE9A836)
+                ellipse(15f, 84f, 7f, 12f, 0xFFE9A836)
+                ellipse(21f, 91f, 7f, 12f, 0xFFE9A836)
+                ellipse(101f, 62f, 7f, 12f, 0xFFE9A836)
+                ellipse(103f, 73f, 7f, 12f, 0xFFE9A836)
+                ellipse(98f, 84f, 7f, 12f, 0xFFE9A836)
+                ellipse(92f, 91f, 7f, 12f, 0xFFE9A836)
+                ellipse(30f, 54f, 60f, 57f, 0xFFB5791F)
+                ellipse(31f, 54f, 58f, 53f, 0xFFFFC147)
+                ellipse(37f, 59f, 46f, 44f, 0xFFFFE890)
+                ellipse(41f, 63f, 38f, 36f, 0xFFF6B635)
+                polygon(0xFFA86C18, listOf(Offset(54f, 78f), Offset(59f, 83f), Offset(51f, 93f), Offset(46f, 93f), Offset(46f, 88f)))
+                ellipse(52f, 68f, 18f, 17f, 0xFFB9791D)
+                ellipse(68f, 85f, 8f, 8f, 0xFFAB6B19)
+            }
+            "H01" -> {
+                ellipse(14f, 102f, 90f, 9f, 0xFFEFE9F7)
+                polygon(0xFFCFC3EA, listOf(Offset(13f, 59f), Offset(97f, 59f), Offset(111f, 83f), Offset(5f, 83f)))
+                polygon(0xFFE6DDF5, listOf(Offset(17f, 63f), Offset(94f, 63f), Offset(103f, 78f), Offset(12f, 78f)))
+                stroke(0xFFC2B6DA, 3.0f, listOf(Offset(10f, 84f), Offset(10f, 98f)))
+                stroke(0xFFC2B6DA, 3.0f, listOf(Offset(105f, 84f), Offset(105f, 98f)))
+                stroke(0xFFAFA0CC, 3.0f, listOf(Offset(15f, 58f), Offset(15f, 52f), Offset(98f, 52f), Offset(98f, 58f)))
+                rounded(38f, 14f, 47f, 89f, 11f, 0xFF393455)
+                rounded(42f, 18f, 39f, 81f, 8f, 0xFFE0D8F4)
+                polygon(0xFFEBE7F9, listOf(Offset(42f, 30f), Offset(80f, 18f), Offset(80f, 39f), Offset(42f, 63f)))
+                rounded(53f, 23f, 17f, 4f, 2f, 0xFF423B65)
+                polygon(0xFFFFFFFF, listOf(Offset(75f, 52f), Offset(96f, 59f), Offset(95f, 75f), Offset(90f, 86f), Offset(76f, 94f), Offset(62f, 86f), Offset(56f, 75f), Offset(56f, 59f)))
+                polygon(0xFF8B4AFA, listOf(Offset(75f, 56f), Offset(92f, 62f), Offset(91f, 74f), Offset(87f, 83f), Offset(76f, 90f), Offset(65f, 83f), Offset(60f, 74f), Offset(60f, 62f)))
+                ellipse(72f, 65f, 8f, 8f, 0xFFFFFFFF)
+                rounded(74f, 69f, 4f, 10f, 1f, 0xFFFFFFFF)
+            }
+            "H02" -> {
+                ellipse(12f, 101f, 96f, 11f, 0xFFF1E9FC)
+                ellipse(58f, 45f, 51f, 51f, 0xFFAD83F1)
+                ellipse(64f, 51f, 39f, 39f, 0xFFEEE4FE)
+                ellipse(70f, 57f, 27f, 27f, 0xFFB993F3)
+                ellipse(76f, 63f, 15f, 15f, 0xFFF5EFFF)
+                ellipse(80f, 67f, 7f, 7f, 0xFF8552CF)
+                polygon(0xFF492393, listOf(Offset(34f, 63f), Offset(41f, 69f), Offset(25f, 88f), Offset(18f, 88f), Offset(16f, 83f)))
+                ellipse(23f, 21f, 52f, 51f, 0xFF5928AD)
+                ellipse(24f, 21f, 49f, 47f, 0xFF8F45F0)
+                ellipse(29f, 24f, 39f, 37f, 0xFFA46AF4)
+                ellipse(35f, 29f, 27f, 24f, 0xFF9A57F2)
+                ellipse(63f, 88f, 15f, 15f, 0xFFC1ACE8)
+                ellipse(62f, 87f, 14f, 13f, 0xFFF8F3FE)
             }
         }
     }
@@ -1710,10 +1866,11 @@ private data class MissionArt(
 }
 
 @Composable
-private fun MissionIllustration(art: MissionArt) {
-    val tint = art.palette.ink
-    Box(Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(17.dp))
-        .background(Brush.linearGradient(listOf(Color.White, art.palette.paper))), contentAlignment = Alignment.Center) {
+private fun MissionIllustration(art: MissionArt, unlocked: Boolean) {
+    val tint = if (unlocked) art.palette.ink else Color(0xFF676976)
+    val paper = if (unlocked) art.palette.paper else Color(0xFFF2F2F3)
+    Box(Modifier.fillMaxWidth().height(124.dp).clip(RoundedCornerShape(17.dp))
+        .background(Brush.linearGradient(listOf(Color.White, paper))), contentAlignment = Alignment.Center) {
         Canvas(Modifier.matchParentSize()) {
             val line = tint.copy(alpha = .23f)
             val stroke = Stroke(1.dp.toPx())
@@ -1735,7 +1892,7 @@ private fun MissionIllustration(art: MissionArt) {
                     drawCircle(line, 49.dp.toPx(), style = stroke)
                 }
                 MissionMotif.Motion -> repeat(3) { index ->
-                    val y = (31 + index * 12).dp.toPx()
+                    val y = (41 + index * 12).dp.toPx()
                     val reach = (57 - index * 4).dp.toPx()
                     val tilt = 9.dp.toPx()
                     drawLine(line, Offset(center.x - reach, y + tilt), Offset(center.x + reach, y - tilt), stroke.width)
