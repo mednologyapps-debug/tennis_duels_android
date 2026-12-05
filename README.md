@@ -1,4 +1,4 @@
-# Tennis Duels para Android
+# Rivalia para Android
 
 App nativa en Kotlin y Jetpack Compose con el diseño del frontend de Tennis Duels. Incluye acceso, registro, alta de jugador, Inicio, Ranking, ficha de rival y consulta de retos. La API comparte el perfil, ranking y actividad. El token se mantiene en memoria.
 

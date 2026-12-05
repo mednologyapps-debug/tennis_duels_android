@@ -198,7 +198,7 @@ internal class SessionModel : ViewModel() {
                 if (failure.status == 401 && token != null) clearSession()
                 error = failure.message
             } catch (_: Exception) {
-                error = "No pudimos conectar con Tennis Duels. Inténtalo de nuevo."
+                error = "No pudimos conectar con Rivalia. Inténtalo de nuevo."
             } finally {
                 busy = false
             }

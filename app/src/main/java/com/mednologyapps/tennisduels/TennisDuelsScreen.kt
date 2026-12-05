@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -103,15 +104,12 @@ private fun Glyph(id: Int, size: Int = 20, color: Color = Purple) {
 
 @Composable
 private fun Logo() {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(36.dp).shadow(6.dp, RoundedCornerShape(12.dp)).background(Brand, RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center) { Glyph(R.drawable.icon_paddle, 20, Color.White) }
-        Row {
-            Label("Tennis", 20, weight = FontWeight.Black)
-            Text("Duels", style = TextStyle(brush = Brush.horizontalGradient(listOf(Purple, Rose)),
-                fontSize = 20.sp, fontFamily = Nunito, fontWeight = FontWeight.Black))
-        }
-    }
+    Image(
+        painter = painterResource(R.drawable.rivalia_lockup),
+        contentDescription = stringResource(R.string.app_name),
+        modifier = Modifier.size(width = 156.dp, height = 36.dp),
+        contentScale = ContentScale.Fit,
+    )
 }
 
 @Composable
@@ -1885,7 +1883,7 @@ private fun NotificationInbox(notices: List<DuelNotice>, foreground: Boolean, op
         Sheet(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Label("Avisos del celular", 15, weight = FontWeight.Black)
-                Label("Actívalos para probar los avisos de Tennis Duels en el sistema.", 13, Slate)
+                Label("Actívalos para probar los avisos de Rivalia en el sistema.", 13, Slate)
                 if (enabled) {
                     Label("Avisos activados", 13, Mint, FontWeight.Black)
                 } else {
