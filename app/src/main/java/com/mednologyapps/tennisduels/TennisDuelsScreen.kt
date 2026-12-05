@@ -792,13 +792,6 @@ private fun Home(player: Player, session: SessionModel, go: (Tab) -> Unit, open:
             }
         }
         Sheet(Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(horizontal = 8.dp, vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Quick("Ranking nacional", Tab.Ranking, Purple, Modifier.weight(1f), go)
-                Quick("Buscar rival", Tab.Challenge, Blue, Modifier.weight(1f), go)
-                Quick("Mis retos", Tab.Duels, Color(0xFFFF6D30), Modifier.weight(1f), go)
-            }
-        }
-        Sheet(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp)) {
                 Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -845,18 +838,6 @@ private fun Activity(title: String, value: String?, icon: Int, color: Color, las
         Label(value ?: "—", 14, if (last) Ink else color, FontWeight.Black)
     }
     if (!last) HorizontalDivider(color = Purple.copy(alpha = .10f))
-}
-
-@Composable
-private fun Quick(title: String, tab: Tab, color: Color, modifier: Modifier, go: (Tab) -> Unit) {
-    Column(modifier.clickable { go(tab) }, horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.size(50.dp).shadow(6.dp, CircleShape).background(color, CircleShape)
-            .border(3.dp, Color.White, CircleShape), contentAlignment = Alignment.Center) {
-            Glyph(tab.icon, 25, Color.White)
-        }
-        Label(title, 11, weight = FontWeight.Black, lines = 2, align = TextAlign.Center)
-    }
 }
 
 @Composable
