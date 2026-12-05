@@ -23,13 +23,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -1603,9 +1606,19 @@ private fun MissionCatalog(player: Player, session: SessionModel, points: Int, m
             }
         }
         MissionProgress(current.size, complete, tested, points, isDaily)
-        current.forEach { mission ->
-            val key = "$period-${mission.id}"
-            MissionCard(mission, key in marked) { simulate(key, mission.points) }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val columns = if (maxWidth >= 312.dp && LocalDensity.current.fontScale < 1.3f) 2 else 1
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                current.chunked(columns).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        row.forEach { mission ->
+                            val key = "$period-${mission.id}"
+                            MissionCard(mission, key in marked, Modifier.weight(1f)) { simulate(key, mission.points) }
+                        }
+                        if (row.size < columns) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
         }
         session.error?.let { Label(it, 13, Rose) }
         TextButton(enabled = !session.busy, onClick = session::refresh) {
@@ -1638,30 +1651,27 @@ private fun MissionProgress(total: Int, complete: Int, tested: Int, points: Int,
 }
 
 @Composable
-private fun MissionCard(mission: Mission, simulated: Boolean, simulate: () -> Unit) {
-    val complete = mission.status == MissionStatus.Complete
-    Sheet(Modifier.fillMaxWidth(), radius = 20.dp) {
-        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(11.dp),
-            verticalAlignment = Alignment.Top) {
-            Box(Modifier.size(36.dp).background(if (complete) Mint.copy(alpha = .13f) else Lilac.copy(alpha = .70f),
-                RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
-                Glyph(missionIcon(mission.id), 19, if (complete) Mint else Purple)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Label(mission.title, 16, Ink, FontWeight.Black)
-                Label(mission.detail, 13, Slate, FontWeight.Normal)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Label(mission.status.label, 12, Slate, modifier = Modifier.weight(1f, fill = false))
-                    Label("+${mission.points} pts", 12, Purple, FontWeight.Black,
-                        Modifier.clearAndSetSemantics { contentDescription = "${mission.points} puntos de ranking" })
-                }
-
+private fun MissionCard(mission: Mission, simulated: Boolean, modifier: Modifier, simulate: () -> Unit) {
+    Sheet(modifier, radius = 21.dp) {
+        Column(Modifier.fillMaxWidth().padding(4.dp)) {
+            MissionIllustration(MissionArt.forMission(mission.id))
+            Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Label(mission.title, 15, Ink, FontWeight.Black)
+                Label(mission.detail, 12, Slate, FontWeight.Normal)
+                Label(mission.status.label, 11, Slate)
+                Label("+${mission.points} pts", 13, Purple, FontWeight.Black,
+                    Modifier.clearAndSetSemantics { contentDescription = "${mission.points} puntos de ranking" }
+                        .background(Lilac.copy(alpha = .68f), CircleShape).padding(horizontal = 8.dp, vertical = 4.dp))
                 if (simulated) {
-                    Label("✓ Simulación completada", 13, Purple, modifier = Modifier.padding(top = 3.dp))
+                    Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                        Label("✓ Simulado", 13, Purple, FontWeight.Black)
+                    }
                 } else {
-                    Box(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = simulate),
+                    Box(Modifier.heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClickLabel = "Simular finalización de ${mission.title}", onClick = simulate),
                         contentAlignment = Alignment.CenterStart) {
-                        Label("Simular finalización", 13, Purple, FontWeight.Black)
+                        Label("Simular", 13, Purple, FontWeight.Black)
                     }
                 }
             }
@@ -1669,16 +1679,89 @@ private fun MissionCard(mission: Mission, simulated: Boolean, simulate: () -> Un
     }
 }
 
-private fun missionIcon(id: String): Int = when (id) {
-    "D01" -> R.drawable.icon_chart
-    "D02" -> R.drawable.icon_paddle
-    "D04" -> R.drawable.icon_activity
-    "D08", "D11" -> R.drawable.icon_users
-    "D09" -> R.drawable.icon_clock
-    "D10" -> R.drawable.icon_trophy
-    "H01" -> R.drawable.icon_lock
-    "H02" -> R.drawable.icon_target
-    else -> R.drawable.icon_medal
+private enum class MissionPalette(val ink: Color, val paper: Color) {
+    Violet(Purple, Lilac),
+    Warm(Color(0xFFAD4F33), Peach),
+    Teal(Color(0xFF0D7861), Color(0xFFDBF5ED)),
+}
+
+private enum class MissionMotif { Court, Award, Motion }
+
+private data class MissionArt(
+    val main: Int?,
+    val badge: Int,
+    val palette: MissionPalette,
+    val motif: MissionMotif,
+) {
+    companion object {
+        fun forMission(id: String): MissionArt = when (id) {
+            "D01" -> MissionArt(R.drawable.icon_paddle, R.drawable.icon_chart, MissionPalette.Violet, MissionMotif.Court)
+            "D02" -> MissionArt(R.drawable.icon_users, R.drawable.icon_paddle, MissionPalette.Teal, MissionMotif.Court)
+            "D04" -> MissionArt(R.drawable.icon_clock, R.drawable.icon_bolt, MissionPalette.Warm, MissionMotif.Motion)
+            "D08" -> MissionArt(R.drawable.icon_user, R.drawable.icon_star, MissionPalette.Teal, MissionMotif.Motion)
+            "D09" -> MissionArt(R.drawable.icon_calendarcheck, R.drawable.icon_paddle, MissionPalette.Violet, MissionMotif.Court)
+            "D10" -> MissionArt(R.drawable.icon_trophy, R.drawable.icon_star, MissionPalette.Warm, MissionMotif.Award)
+            "D11" -> MissionArt(R.drawable.icon_swords, R.drawable.icon_users, MissionPalette.Violet, MissionMotif.Court)
+            "H01" -> MissionArt(null, R.drawable.icon_lock, MissionPalette.Teal, MissionMotif.Motion)
+            "H02" -> MissionArt(R.drawable.icon_target, R.drawable.icon_paddle, MissionPalette.Violet, MissionMotif.Motion)
+            else -> MissionArt(R.drawable.icon_medal, R.drawable.icon_paddle, MissionPalette.Warm, MissionMotif.Award)
+        }
+    }
+}
+
+@Composable
+private fun MissionIllustration(art: MissionArt) {
+    val tint = art.palette.ink
+    Box(Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(17.dp))
+        .background(Brush.linearGradient(listOf(Color.White, art.palette.paper))), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.matchParentSize()) {
+            val line = tint.copy(alpha = .23f)
+            val stroke = Stroke(1.dp.toPx())
+            when (art.motif) {
+                MissionMotif.Court -> {
+                    val left = center.x - 64.dp.toPx()
+                    val top = 21.dp.toPx()
+                    val width = 128.dp.toPx()
+                    val height = 62.dp.toPx()
+                    val xInset = 10.dp.toPx()
+                    val yInset = 8.dp.toPx()
+                    drawRoundRect(line, Offset(left, top), Size(width, height), CornerRadius(6.dp.toPx()), style = stroke)
+                    drawRect(line, Offset(left + xInset, top + yInset),
+                        Size(width - 2 * xInset, height - 2 * yInset), style = stroke)
+                    drawLine(line, Offset(center.x, top), Offset(center.x, top + height), stroke.width)
+                }
+                MissionMotif.Award -> {
+                    drawCircle(line, 40.dp.toPx(), style = stroke)
+                    drawCircle(line, 49.dp.toPx(), style = stroke)
+                }
+                MissionMotif.Motion -> repeat(3) { index ->
+                    val y = (31 + index * 12).dp.toPx()
+                    val reach = (57 - index * 4).dp.toPx()
+                    val tilt = 9.dp.toPx()
+                    drawLine(line, Offset(center.x - reach, y + tilt), Offset(center.x + reach, y - tilt), stroke.width)
+                }
+            }
+        }
+        Box(Modifier.size(64.dp).background(Color.White.copy(alpha = .84f), CircleShape)
+            .border(1.dp, tint.copy(alpha = .18f), CircleShape), contentAlignment = Alignment.Center) {
+            if (art.main != null) {
+                Glyph(art.main, 37, tint)
+            } else {
+                Canvas(Modifier.size(33.dp)) {
+                    val width = 18.dp.toPx()
+                    val inset = 3.dp.toPx()
+                    drawRoundRect(tint, Offset(center.x - width / 2, inset), Size(width, size.height - 2 * inset),
+                        CornerRadius(4.dp.toPx()), style = Stroke(2.dp.toPx()))
+                    drawLine(tint, Offset(center.x - inset, size.height - 8.dp.toPx()),
+                        Offset(center.x + inset, size.height - 8.dp.toPx()), 2.dp.toPx())
+                }
+            }
+        }
+        Box(Modifier.offset(x = 34.dp, y = 23.dp).size(29.dp).background(Color.White, CircleShape)
+            .border(1.dp, tint.copy(alpha = .20f), CircleShape), contentAlignment = Alignment.Center) {
+            Glyph(art.badge, 16, tint)
+        }
+    }
 }
 
 @Composable
