@@ -92,6 +92,40 @@ internal class SessionModel : ViewModel() {
         }
     }
 
+    fun act(duel: Duel, action: DuelAction) {
+        val active = token ?: return
+        runRequest {
+            api.transition(duel.id, action, active)
+            profile = api.profile(active)
+            load(active)
+        }
+    }
+
+    fun report(duel: Duel, games: List<Game>, done: () -> Unit) {
+        val active = token ?: return
+        runRequest {
+            api.report(duel.id, games, active)
+            done()
+            profile = api.profile(active)
+            load(active)
+        }
+    }
+
+    suspend fun challengeOptions(player: Player): Pair<Int, Catalog> {
+        val active = token ?: throw ApiError("Tu sesión expiró.")
+        val rivalId = api.rival(player.uuid, active).userId ?: throw ApiError("Rival no disponible.")
+        return rivalId to api.catalog(active)
+    }
+
+    fun challenge(rival: Int, mode: Int, venue: Int, type: Int, date: java.time.Instant, wager: Int, done: () -> Unit) {
+        val active = token ?: return
+        runRequest {
+            api.createDuel(rival, mode, venue, type, date, wager, active)
+            done()
+            load(active)
+        }
+    }
+
     fun logout() {
         val active = token ?: return
         runRequest {
