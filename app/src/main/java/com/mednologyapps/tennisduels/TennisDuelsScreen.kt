@@ -7,6 +7,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -42,6 +44,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.ScrollState
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
@@ -235,11 +241,49 @@ private fun CompletePlayer(session: SessionModel) {
     var gender by rememberSaveable { mutableStateOf("") }
     var country by rememberSaveable { mutableStateOf("PE") }
     var style by rememberSaveable { mutableIntStateOf(0) }
+    var choosing by rememberSaveable { mutableStateOf<ProfileChoice?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
     val countries = remember {
         val spanish = Locale("es")
         val order = java.text.Collator.getInstance(spanish)
         Locale.getISOCountries().map { it to Locale("", it).getDisplayCountry(spanish) }
             .sortedWith { left, right -> order.compare(left.second, right.second) }
+    }
+    val openField = choosing
+    BackHandler(enabled = openField != null) { choosing = null }
+    if (openField != null) {
+        Column(Modifier.widthIn(max = 448.dp).fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            BackLink("Volver al registro") { choosing = null }
+            Label(if (openField == ProfileChoice.Country) "Selecciona tu país" else "Estilo de juego", 24, weight = FontWeight.Black)
+            if (openField == ProfileChoice.Country) {
+                Field("Buscar país", "Ej. Perú", query, { query = it }, R.drawable.icon_mappin)
+                val trimmed = query.trim()
+                val results = countries.filter {
+                    trimmed.isEmpty() || normalSearch(it.second).contains(normalSearch(trimmed)) || it.first.equals(trimmed, true)
+                }
+                if (results.isEmpty()) Label("No se encontraron países.", 14, Slate)
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(results, key = { it.first }) { (code, label) ->
+                        ProfileOption(label, code, country == code) { country = code; choosing = null }
+                    }
+                }
+            } else {
+                Label("Elige el estilo que mejor describe tu juego.", 14, Slate)
+                if (session.styles.isEmpty()) {
+                    Label(if (session.busy) "Cargando estilos…" else "No se pudieron cargar los estilos.", 14, Slate)
+                    if (!session.busy) TextButton(onClick = session::refresh) { Label("Reintentar", 14, Purple) }
+                }
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(session.styles, key = { it.id }) { item ->
+                        ProfileOption(item.name, profileStyleDetail(item.name), style == item.id) {
+                            style = item.id
+                            choosing = null
+                        }
+                    }
+                }
+            }
+        }
+        return
     }
     Column(Modifier.widthIn(max = 448.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -265,12 +309,13 @@ private fun CompletePlayer(session: SessionModel) {
                     }
                 }
                 Field("Teléfono", "Ej. +51 987 654 321", phone, { phone = it }, R.drawable.icon_user, KeyboardType.Phone)
-                Picker("País", countries.firstOrNull { it.first == country }?.second.orEmpty(), countries, { country = it })
-                Picker("Estilo de juego", session.styles.firstOrNull { it.id == style }?.name ?: "Selecciona tu estilo",
-                    session.styles.map { it.id to it.name }, { style = it })
+                ProfileSelector("País", countries.firstOrNull { it.first == country }?.second ?: "Selecciona un país",
+                    R.drawable.icon_mappin, true) { query = ""; choosing = ProfileChoice.Country }
+                ProfileSelector("Estilo de juego", session.styles.firstOrNull { it.id == style }?.name ?: "Selecciona tu estilo",
+                    R.drawable.icon_award, session.styles.any { it.id == style }) { choosing = ProfileChoice.Style }
                 ErrorState(session)
                 Primary(if (session.busy) "Guardando…" else "Finalizar registro",
-                    !session.busy && name.isNotBlank() && surname.isNotBlank() && phone.isNotBlank() && gender.isNotEmpty() && style > 0) {
+                    !session.busy && name.isNotBlank() && surname.isNotBlank() && phone.isNotBlank() && gender.isNotEmpty() && session.styles.any { it.id == style }) {
                     session.complete(name, surname, gender, phone, country, style)
                 }
             }
@@ -290,17 +335,45 @@ private fun StepBars(step: Int) {
     }
 }
 
+private enum class ProfileChoice { Country, Style }
+
+private fun normalSearch(value: String): String = java.text.Normalizer
+    .normalize(value, java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}"), "").lowercase(Locale.ROOT)
+
+private fun profileStyleDetail(name: String): String = when (name.lowercase(Locale.ROOT)) {
+    "ofensivo" -> "Tomas la iniciativa y buscas cerrar el punto."
+    "defensivo" -> "Priorizas el control y mantienes la pelota en juego."
+    "todocancha" -> "Alternas ataque y defensa según el punto."
+    "contraatacante" -> "Aprovechas el ataque del rival para responder."
+    else -> ""
+}
+
 @Composable
-private fun <T> Picker(title: String, selected: String, values: List<Pair<T, String>>, choose: (T) -> Unit) {
-    var visible by remember { mutableStateOf(false) }
-    Column {
+private fun ProfileSelector(title: String, value: String, icon: Int, selected: Boolean, open: () -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Label(title)
-        TextButton(onClick = { visible = true }, enabled = values.isNotEmpty()) { Label(selected, 14, Purple) }
-        DropdownMenu(expanded = visible, onDismissRequest = { visible = false }, modifier = Modifier.heightIn(max = 320.dp)) {
-            values.forEach { (value, label) ->
-                DropdownMenuItem(text = { Label(label) }, onClick = { choose(value); visible = false })
-            }
+        Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).shadow(3.dp, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp)).background(Color.White)
+            .clickable(onClick = open).semantics { contentDescription = "$title: $value" }.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Glyph(icon, 17)
+            Label(value, 15, if (selected) Ink else Slate, modifier = Modifier.weight(1f))
+            Glyph(R.drawable.icon_chevronright, 15, Slate)
         }
+    }
+}
+
+@Composable
+private fun ProfileOption(title: String, detail: String, selected: Boolean, choose: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 47.dp).clip(RoundedCornerShape(12.dp))
+        .background(if (selected) Purple.copy(alpha = .09f) else Color.White)
+        .clickable(onClick = choose).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Label(title, 15, weight = FontWeight.Black)
+            if (detail.isNotBlank()) Label(detail, 12, Slate)
+        }
+        if (selected) Label("✓", 15, Purple, FontWeight.Black)
     }
 }
 
@@ -339,6 +412,43 @@ private fun Dashboard(player: Player, session: SessionModel) {
     var challenge by remember { mutableStateOf(false) }
     var sentAt by remember { mutableStateOf<java.time.Instant?>(null) }
     var progressionPage by rememberSaveable { mutableStateOf<ProgressionPage?>(null) }
+    var demoEnergy by rememberSaveable { mutableIntStateOf(5) }
+    var demoPoints by rememberSaveable { mutableIntStateOf(0) }
+    var demoMarks by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val notices = remember { mutableStateListOf<DuelNotice>() }
+    val fingerprints = remember { mutableMapOf<Int, String>() }
+    var baseline by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var foreground by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    DisposableEffect(lifecycle) {
+        val watcher = LifecycleEventObserver { _, _ -> foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
+        lifecycle.addObserver(watcher)
+        onDispose { lifecycle.removeObserver(watcher) }
+    }
+    fun addNotice(item: DuelNotice) {
+        if (notices.none { it.id == item.id }) {
+            notices.add(0, item)
+            if (notices.size > 100) notices.removeAt(notices.lastIndex)
+            DeviceNotices.post(context, item)
+        }
+    }
+    LaunchedEffect(foreground) {
+        if (foreground) while (true) {
+            kotlinx.coroutines.delay(25_000)
+            session.checkForDuelNotices()
+        }
+    }
+    LaunchedEffect(session.duels, session.ranking != null) {
+        if (session.ranking != null) {
+            for (duel in session.duels) {
+                val current = DuelNotice.fingerprint(duel)
+                val previous = fingerprints.put(duel.id, current)
+                if (baseline && previous != current) DuelNotice.incoming(duel, previous)?.let { addNotice(it) }
+            }
+            baseline = true
+        }
+    }
     val pending = session.summary?.pending ?: 0
     val showingDetail = rival != null || reporting != null || progressionPage != null
     val baseScroll = rememberSaveable(tab, saver = ScrollState.Saver) { ScrollState(0) }
@@ -349,6 +459,23 @@ private fun Dashboard(player: Player, session: SessionModel) {
         sentAt = null
         progressionPage = null
         tab = route
+    }
+    fun openNotice(item: DuelNotice) {
+        val index = notices.indexOfFirst { it.id == item.id }
+        if (index >= 0) notices[index] = notices[index].copy(read = true)
+        val duel = session.duels.firstOrNull { it.id == item.duelId }
+        if (duel == null) progressionPage = ProgressionPage.Notices
+        else {
+            showTab(Tab.Duels)
+            duelGroup = if (duel.pending) DuelGroup.Pending else if (duel.done) DuelGroup.History else DuelGroup.Active
+        }
+    }
+
+    LaunchedEffect(session.noticeToOpen) {
+        val id = session.noticeToOpen ?: return@LaunchedEffect
+        val item = notices.firstOrNull { it.id == id }
+        if (item == null) progressionPage = ProgressionPage.Notices else openNotice(item)
+        session.clearNotice()
     }
     BackHandler(enabled = showingDetail) {
         if (!session.busy) {
@@ -378,10 +505,10 @@ private fun Dashboard(player: Player, session: SessionModel) {
                         }
                     }
                     Box(Modifier.size(40.dp).shadow(3.dp, CircleShape).background(Glass, CircleShape)
-                        .clickable { showTab(Tab.Duels) }.semantics { contentDescription = "Notificaciones de retos" },
+                        .clickable { progressionPage = ProgressionPage.Notices }.semantics { contentDescription = "Notificaciones de retos" },
                         contentAlignment = Alignment.Center) {
                         Glyph(R.drawable.icon_bell, 22, Ink)
-                        Badge(pending, Modifier.align(Alignment.TopEnd).offset(5.dp, (-5).dp))
+                        Badge(notices.count { !it.read }, Modifier.align(Alignment.TopEnd).offset(5.dp, (-5).dp))
                     }
                 }
             }
@@ -409,10 +536,20 @@ private fun Dashboard(player: Player, session: SessionModel) {
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 when {
                     detail != null -> {
-                        BackLink("Volver a Inicio") { progressionPage = null }
+                        BackLink(if (detail == ProgressionPage.Notices) "Volver" else "Volver a Inicio") { progressionPage = null }
                         when (detail) {
-                            ProgressionPage.Energy -> EnergyCheckout()
-                            ProgressionPage.Missions -> MissionCatalog(player, session)
+                            ProgressionPage.Energy -> EnergyCheckout(demoEnergy) { demoEnergy += it }
+                            ProgressionPage.Missions -> MissionCatalog(player, session, demoPoints, demoMarks.toSet()) { key, points ->
+                                if (key !in demoMarks) {
+                                    demoMarks = ArrayList(demoMarks + key)
+                                    demoPoints += points
+                                }
+                            }
+                            ProgressionPage.Notices -> NotificationInbox(notices, foreground, { openNotice(it) }, {
+                                for (index in notices.indices) notices[index] = notices[index].copy(read = true)
+                            }) { title, body ->
+                                addNotice(DuelNotice(java.util.UUID.randomUUID().toString(), "Prueba · $title", body, null))
+                            }
                         }
                     }
                     result != null -> {
@@ -1328,16 +1465,16 @@ private fun ChallengeChoice(title: String, icon: Int, options: List<Choice>, sel
     }
 }
 
-private enum class ProgressionPage { Energy, Missions }
+private enum class ProgressionPage { Energy, Missions, Notices }
 private enum class TopUpStep { Packs, Review, Complete }
 
 @Composable
-private fun EnergyCheckout() {
+private fun EnergyCheckout(energy: Int, credit: (Int) -> Unit) {
     var step by rememberSaveable { mutableStateOf(TopUpStep.Packs) }
     var amount by rememberSaveable { mutableIntStateOf(3) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Label("Recargar energía", 24, weight = FontWeight.Black)
-        Label("Modo demostración · Sin cobros", 13, Purple, FontWeight.Black)
+        Label("Saldo de prueba: $energy / 10 · Sin cobros", 13, Purple, FontWeight.Black)
         Sheet(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
                 when (step) {
@@ -1356,19 +1493,22 @@ private fun EnergyCheckout() {
                                 RadioButton(selected = chosen, onClick = null)
                             }
                         }
-                        Primary("Continuar", true) { step = TopUpStep.Review }
+                        Primary("Continuar", energy + amount <= 10) { step = TopUpStep.Review }
                     }
                     TopUpStep.Review -> {
                         Label("Resumen de compra", 17, weight = FontWeight.Black)
                         CheckoutLine("Recarga", "+$amount energía")
                         CheckoutLine("Método de pago", "Pendiente de integración")
                         CheckoutLine("Total a cobrar en demo", "0")
-                        Primary("Simular compra", true) { step = TopUpStep.Complete }
+                        Primary("Simular compra", energy + amount <= 10) {
+                            credit(amount)
+                            step = TopUpStep.Complete
+                        }
                         TextButton(onClick = { step = TopUpStep.Packs }) { Label("Cambiar recarga", 14, Purple, FontWeight.Black) }
                     }
                     TopUpStep.Complete -> {
                         Label("Simulación completada", 20, weight = FontWeight.Black)
-                        Label("Probaste una recarga de $amount unidades. La demostración mantiene tu saldo actual.", 14, Slate)
+                        Label("Probaste una recarga de $amount unidades. Tu saldo de prueba ahora es $energy.", 14, Slate)
                         Primary("Ver recargas", true) { step = TopUpStep.Packs }
                     }
                 }
@@ -1386,7 +1526,6 @@ private fun CheckoutLine(label: String, value: String) {
 }
 
 private enum class MissionStatus(val label: String, val tone: Color) {
-    Awarded("Puntos acreditados", Mint),
     Complete("Completado", Mint),
     Pending("Pendiente", Purple),
     Unavailable("Validación pendiente", Slate),
@@ -1395,29 +1534,13 @@ private enum class MissionStatus(val label: String, val tone: Color) {
 private data class Mission(val id: String, val title: String, val detail: String, val points: Int, val status: MissionStatus)
 
 @Composable
-private fun MissionCatalog(player: Player, session: SessionModel) {
+private fun MissionCatalog(player: Player, session: SessionModel, points: Int, marked: Set<String>,
+    simulate: (String, Int) -> Unit) {
     val zone = remember { java.time.ZoneId.of("America/Lima") }
     val date by produceState(initialValue = java.time.LocalDate.now(zone), key1 = zone) {
         while (true) {
             value = java.time.LocalDate.now(zone)
             kotlinx.coroutines.delay(60_000)
-        }
-    }
-    var awarded by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var revision by remember { mutableIntStateOf(0) }
-    var issue by remember { mutableStateOf(false) }
-    var serverAwards by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(date, session.duels, revision) {
-        issue = false
-        awarded = try {
-            val result = session.missionAwards()
-            serverAwards = result != null
-            result.orEmpty()
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            issue = true
-            emptySet()
         }
     }
 
@@ -1429,55 +1552,130 @@ private fun MissionCatalog(player: Player, session: SessionModel) {
     val rivals = today.mapNotNull { it.rival?.id }.toSet().size
     val currentUser = session.profile?.userId
     val rankedWin = currentUser != null && today.any { it.ranked && it.winnerId == currentUser }
-    fun status(id: String, done: Boolean?) = when {
-        id in awarded -> MissionStatus.Awarded
+    fun status(done: Boolean?) = when {
         done == true -> MissionStatus.Complete
         done == false -> MissionStatus.Pending
         else -> MissionStatus.Unavailable
     }
     val daily = listOf(
-        Mission("D01", "Completa un duelo rankeado", "Termina un duelo rankeado y confirma el resultado.", 15, status("D01", today.any { it.ranked })),
-        Mission("D02", "Completa un duelo amistoso", "Termina un amistoso y confirma el resultado.", 15, status("D02", today.any { it.friendly })),
-        Mission("D04", "Entrena durante 20 minutos", "Registra un entrenamiento de al menos 20 minutos.", 15, status("D04", null)),
-        Mission("D08", "Agrega un nuevo amigo", "La primera solicitud de amistad entre ambas cuentas debe estar aceptada.", 5, status("D08", null)),
-        Mission("D09", "Completa un partido sin abandonar", "Termina un partido confirmado y sin sanción.", 15, status("D09", null)),
-        Mission("D10", "Gana un duelo rankeado", "Tu victoria debe quedar confirmada.", 15, status("D10", rankedWin)),
-        Mission("D11", "Juega contra 2 rivales diferentes", "${minOf(2, rivals)}/2 rivales en duelos confirmados.", 15, status("D11", rivals >= 2)),
+        Mission("D01", "Completa un duelo rankeado", "Termina un duelo rankeado y confirma el resultado.", 15, status(today.any { it.ranked })),
+        Mission("D02", "Completa un duelo amistoso", "Termina un amistoso y confirma el resultado.", 15, status(today.any { it.friendly })),
+        Mission("D04", "Entrena durante 20 minutos", "Registra un entrenamiento de al menos 20 minutos.", 15, status(null)),
+        Mission("D08", "Agrega un nuevo amigo", "La primera solicitud de amistad entre ambas cuentas debe estar aceptada.", 5, status(null)),
+        Mission("D09", "Completa un partido sin abandonar", "Termina un partido confirmado y sin sanción.", 15, status(null)),
+        Mission("D10", "Gana un duelo rankeado", "Tu victoria debe quedar confirmada.", 15, status(rankedWin)),
+        Mission("D11", "Juega contra 2 rivales diferentes", "${minOf(2, rivals)}/2 rivales en duelos confirmados.", 15, status(rivals >= 2)),
     )
     val played = (session.summary?.completed ?: 0) > 0 || session.duels.any { it.status == "completed" }
     val unique = listOf(
-        Mission("H03", "Completa tu primer duelo", "Confirma el resultado de tu primer partido.", 15, status("H03", played)),
-        Mission("H01", "Verifica tu número de celular", "Confirma tu número con un código de verificación.", 15, status("H01", null)),
-        Mission("H02", "Elige tu estilo de juego", "Guarda un estilo válido en tu perfil.", 25, status("H02", player.style.isNotBlank())),
+        Mission("H03", "Completa tu primer duelo", "Confirma el resultado de tu primer partido.", 15, status(played)),
+        Mission("H01", "Verifica tu número de celular", "Confirma tu número con un código de verificación.", 15, status(null)),
+        Mission("H02", "Elige tu estilo de juego", "Guarda un estilo válido en tu perfil.", 25, status(player.style.isNotBlank())),
     )
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Label("Retos diarios", 24, weight = FontWeight.Black)
-        val complete = daily.count { it.status == MissionStatus.Complete || it.status == MissionStatus.Awarded }
+        val complete = daily.count { it.status == MissionStatus.Complete }
         Label("$complete de ${daily.size} completados · Día de Lima", 14, Slate)
-        if (serverAwards == false) Label("Acreditación de puntos pendiente de activar en el servidor.", 12, Slate)
-        daily.forEach { MissionCard(it) }
+        val tested = daily.count { "$date-${it.id}" in marked }
+        Label("Maqueta · $tested/7 probados hoy · $points puntos de prueba", 13, Purple, FontWeight.Black)
+        daily.forEach { mission ->
+            val key = "$date-${mission.id}"
+            MissionCard(mission, key in marked) { simulate(key, mission.points) }
+        }
         Label("Hitos únicos", 19, weight = FontWeight.Black)
-        unique.forEach { MissionCard(it) }
-        val error = session.error ?: if (issue) "No se pudo consultar la acreditación de puntos." else null
-        error?.let { Label(it, 13, Rose) }
-        TextButton(enabled = !session.busy, onClick = { session.refresh(); revision++ }) {
+        unique.forEach { mission ->
+            val key = "único-${mission.id}"
+            MissionCard(mission, key in marked) { simulate(key, mission.points) }
+        }
+        session.error?.let { Label(it, 13, Rose) }
+        TextButton(enabled = !session.busy, onClick = session::refresh) {
             Label("Actualizar progreso", 14, Purple, FontWeight.Black)
         }
     }
 }
 
 @Composable
-private fun MissionCard(mission: Mission) {
+private fun MissionCard(mission: Mission, simulated: Boolean, simulate: () -> Unit) {
     Sheet(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Label(mission.title, 15, weight = FontWeight.Black)
             Label(mission.detail, 13, Slate)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Label(mission.status.label, 11, mission.status.tone, FontWeight.Black,
+                Label(if (simulated) "Simulado" else mission.status.label, 11, mission.status.tone, FontWeight.Black,
                     Modifier.background(mission.status.tone.copy(alpha = .10f), CircleShape)
                         .padding(horizontal = 8.dp, vertical = 4.dp))
                 Label("+${mission.points} pts rank", 11, Purple, FontWeight.Black)
+            }
+            if (!simulated) TextButton(onClick = simulate) { Label("Simular finalización", 12, Purple, FontWeight.Black) }
+        }
+    }
+}
+
+@Composable
+private fun NotificationInbox(notices: List<DuelNotice>, foreground: Boolean, open: (DuelNotice) -> Unit,
+    readAll: () -> Unit, simulate: (String, String) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var enabled by remember { mutableStateOf(DeviceNotices.enabled(context)) }
+    var requested by rememberSaveable { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        enabled = DeviceNotices.enabled(context)
+    }
+    LaunchedEffect(foreground) {
+        if (foreground) enabled = DeviceNotices.enabled(context)
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Label("Notificaciones", 24, weight = FontWeight.Black)
+        Sheet(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Label("Avisos del celular", 15, weight = FontWeight.Black)
+                Label("Actívalos para probar los avisos de Tennis Duels en el sistema.", 13, Slate)
+                if (enabled) {
+                    Label("Avisos activados", 13, Mint, FontWeight.Black)
+                } else {
+                    TextButton(onClick = {
+                        if (!requested && android.os.Build.VERSION.SDK_INT >= 33 &&
+                            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            requested = true
+                            permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+                        }
+                    }) { Label(if (requested) "Abrir ajustes" else "Activar avisos del celular", 13, Purple, FontWeight.Black) }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Label("Bandeja", 17, weight = FontWeight.Black, modifier = Modifier.weight(1f))
+            if (notices.any { !it.read }) {
+                TextButton(onClick = readAll) { Label("Marcar todo como leído", 12, Purple, FontWeight.Black) }
+            }
+        }
+        if (notices.isEmpty()) Label("Aquí verás los avisos sobre tus retos y resultados.", 14, Slate)
+        notices.forEach { item ->
+            Sheet(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable { open(item) }) {
+                Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Glyph(R.drawable.icon_bell, 17, if (item.read) Slate else Purple)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Label(item.title, 14, weight = FontWeight.Black)
+                        Label(item.message, 13, Slate)
+                        Label(duelDate(item.time.atOffset(java.time.ZoneOffset.UTC).toString(), true), 11, Slate)
+                    }
+                    if (!item.read) Box(Modifier.padding(top = 5.dp).size(8.dp).background(Purple, CircleShape))
+                }
+            }
+        }
+        Label("Probar notificaciones", 17, weight = FontWeight.Black)
+        Label("Cada prueba aparece en la bandeja. Con permiso activo, el aviso del celular se envía en tres segundos.", 13, Slate)
+        DuelNotice.samples.forEach { (title, message) ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(12.dp)).background(Color.White)
+                .clickable { simulate(title, message) }.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Glyph(R.drawable.icon_bolt, 17)
+                Label(title, 14, weight = FontWeight.Black)
             }
         }
     }

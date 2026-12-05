@@ -1,5 +1,6 @@
 package com.mednologyapps.tennisduels
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +21,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        session.openNotice(intent.getStringExtra(DeviceNotices.EXTRA_NOTICE))
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Purple, onSurface = Ink)) {
@@ -27,6 +29,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        session.openNotice(intent.getStringExtra(DeviceNotices.EXTRA_NOTICE))
+    }
+
 }
 
 internal class SessionModel : ViewModel() {
@@ -48,6 +55,17 @@ internal class SessionModel : ViewModel() {
         private set
     var duels by mutableStateOf<List<Duel>>(emptyList())
         private set
+
+    var noticeToOpen by mutableStateOf<String?>(null)
+        private set
+
+    fun openNotice(id: String?) {
+        if (id != null) noticeToOpen = id
+    }
+
+    fun clearNotice() {
+        noticeToOpen = null
+    }
 
     fun enter(email: String, password: String, confirmation: String?) = runRequest {
         val newToken = if (confirmation == null) api.login(email.trim(), password)
@@ -125,12 +143,24 @@ internal class SessionModel : ViewModel() {
         }
     }
 
-    suspend fun missionAwards(): Set<String>? {
-        val active = token ?: return null
-        return try {
-            api.missionAwards(active).takeIf { token == active }
-        } catch (failure: ApiError) {
-            if (failure.status == 404) null else throw failure
+    suspend fun checkForDuelNotices() {
+        val active = token ?: return
+        if (ranking == null || busy) return
+        val reference = duels
+        try {
+            val updated = api.duels(active)
+            if (token != active || busy || duels !== reference || updated == reference) return
+            duels = updated
+            val latestSummary = api.summary(active)
+            val latestProfile = api.profile(active)
+            if (token == active && !busy && duels === updated) {
+                summary = latestSummary
+                profile = latestProfile
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The foreground observer retries without interrupting the current screen.
         }
     }
 

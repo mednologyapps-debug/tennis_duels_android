@@ -197,12 +197,6 @@ internal class TennisApi(baseUrl: String) {
             .put("venue_id", venue).put("match_type_id", type).put("scheduled_at", date.toString()).put("wagered_score", wager))
     }
 
-    suspend fun missionAwards(token: String): Set<String> {
-        val data = request("missions", token)
-        val awards = data.optJSONArray("awarded") ?: return emptySet()
-        return (0 until awards.length()).map { awards.getString(it) }.toSet()
-    }
-
     suspend fun logout(token: String) {
         request("logout", token, JSONObject())
     }
