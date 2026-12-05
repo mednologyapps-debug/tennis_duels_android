@@ -5,39 +5,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -50,8 +22,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF6D28D9))) {
-                AccessScreen(session)
+            MaterialTheme(colorScheme = lightColorScheme(primary = Purple, onSurface = Ink)) {
+                TennisDuelsScreen(session)
             }
         }
     }
@@ -61,15 +33,26 @@ internal class SessionModel : ViewModel() {
     private val api = TennisApi(BuildConfig.API_BASE_URL)
     private var token: String? = null
     val isConfigured = api.isConfigured
+
     var profile by mutableStateOf<Profile?>(null)
         private set
     var busy by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    var styles by mutableStateOf<List<Choice>>(emptyList())
+        private set
+    var ranking by mutableStateOf<Ranking?>(null)
+        private set
+    var summary by mutableStateOf<Summary?>(null)
+        private set
+    var duels by mutableStateOf<List<Duel>>(emptyList())
+        private set
 
-    fun login(email: String, password: String) = runRequest {
-        val newToken = api.login(email.trim(), password)
+    fun enter(email: String, password: String, confirmation: String?) = runRequest {
+        val newToken = if (confirmation == null) api.login(email.trim(), password)
+        else api.register(email.trim(), password, confirmation)
+
         try {
             profile = api.profile(newToken)
             token = newToken
@@ -82,19 +65,52 @@ internal class SessionModel : ViewModel() {
             }
             throw failure
         }
+        load(newToken)
+    }
+
+    fun complete(name: String, surname: String, gender: String, phone: String, country: String, style: Int) {
+        val active = token ?: return
+        runRequest {
+            api.complete(active, name.trim(), surname.trim(), gender, phone, country, style)
+            profile = api.profile(active)
+            load(active)
+        }
+    }
+
+    fun refresh() {
+        val active = token ?: return
+        runRequest { load(active) }
+    }
+
+    private suspend fun load(active: String) {
+        if (profile?.player == null) {
+            styles = api.styles(active)
+        } else {
+            ranking = api.ranking(active)
+            summary = api.summary(active)
+            duels = api.duels(active)
+        }
     }
 
     fun logout() {
-        val activeToken = token ?: return
+        val active = token ?: return
         runRequest {
             try {
-                api.logout(activeToken)
+                api.logout(active)
             } catch (failure: ApiError) {
                 if (failure.status != 401) throw failure
             }
-            token = null
-            profile = null
+            clearSession()
         }
+    }
+
+    private fun clearSession() {
+        token = null
+        profile = null
+        ranking = null
+        summary = null
+        duels = emptyList()
+        styles = emptyList()
     }
 
     private fun runRequest(action: suspend () -> Unit) {
@@ -107,70 +123,12 @@ internal class SessionModel : ViewModel() {
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: ApiError) {
+                if (failure.status == 401 && token != null) clearSession()
                 error = failure.message
             } catch (_: Exception) {
                 error = "No pudimos conectar con Tennis Duels. Inténtalo de nuevo."
             } finally {
                 busy = false
-            }
-        }
-    }
-}
-
-@Composable
-private fun AccessScreen(session: SessionModel) {
-    var email by rememberSaveable { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    Box(
-        modifier = Modifier.fillMaxSize().background(
-            Brush.linearGradient(listOf(Color(0xFFEEE5FF), Color(0xFFFFF4F2), Color(0xFFF8F5FF)))
-        ).safeDrawingPadding().imePadding(),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
-        ) {
-            Text("Tennis Duels", style = MaterialTheme.typography.headlineLarge)
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
-                Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    val profile = session.profile
-                    if (profile == null) {
-                        Text("Inicia sesión", style = MaterialTheme.typography.titleLarge)
-                        OutlinedTextField(
-                            value = email, onValueChange = { email = it }, modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Correo electrónico") }, singleLine = true, enabled = !session.busy,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
-                        )
-                        OutlinedTextField(
-                            value = password, onValueChange = { password = it }, modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Contraseña") }, singleLine = true, enabled = !session.busy,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
-                        )
-                        if (!session.isConfigured) {
-                            Text("Configura la URL de la API para conectar la app.")
-                        }
-                        Button(
-                            onClick = {
-                                session.login(email, password)
-                                password = ""
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = session.isConfigured && !session.busy && email.isNotBlank() && password.isNotEmpty()
-                        ) { Text(if (session.busy) "Ingresando…" else "Iniciar sesión") }
-                    } else {
-                        Text("Mi cuenta", style = MaterialTheme.typography.titleLarge)
-                        Text(profile.email)
-                        Text(if (profile.hasPlayer) "Perfil de jugador activo" else "Perfil de jugador pendiente")
-                        Button(
-                            onClick = session::logout,
-                            enabled = !session.busy,
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text(if (session.busy) "Cerrando sesión…" else "Cerrar sesión") }
-                    }
-                    session.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
             }
         }
     }

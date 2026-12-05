@@ -1,6 +1,6 @@
 # Tennis Duels para Android
 
-Primer flujo nativo en Kotlin y Jetpack Compose. Inicia sesión con una cuenta existente, consulta su perfil y cierra sesión. El token se mantiene en memoria durante esta primera etapa.
+App nativa en Kotlin y Jetpack Compose con el diseño del frontend de Tennis Duels. Incluye acceso, registro, alta de jugador, Inicio, Ranking, ficha de rival y consulta de retos. La API comparte el perfil, ranking y actividad. El token se mantiene en memoria.
 
 ## Ejecutar
 
@@ -8,4 +8,4 @@ Primer flujo nativo en Kotlin y Jetpack Compose. Inicia sesión con una cuenta e
 2. En `~/.gradle/gradle.properties` agrega `TENNIS_DUELS_API_URL=https://tu-api.example/api` con la URL HTTPS del entorno de pruebas.
 3. Sincroniza Gradle y ejecuta `app` en un dispositivo o emulador con Android 8.0 o posterior.
 
-El backend debe exponer `POST /api/login`, `GET /api/profile` y `POST /api/logout`. Se usa `device_name` al ingresar y un token Sanctum como Bearer para perfil y cierre de sesión.
+La app usa los endpoints de acceso, jugadores, ranking y consulta de retos de la API de Tennis Duels. Al ingresar envía `device_name`. Las rutas privadas usan un token Sanctum como Bearer.
