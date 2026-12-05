@@ -338,19 +338,22 @@ private fun Dashboard(player: Player, session: SessionModel) {
     var decision by remember { mutableStateOf<Pair<Duel, DuelAction>?>(null) }
     var challenge by remember { mutableStateOf(false) }
     var sentAt by remember { mutableStateOf<java.time.Instant?>(null) }
+    var progressionPage by rememberSaveable { mutableStateOf<ProgressionPage?>(null) }
     val pending = session.summary?.pending ?: 0
-    val showingDetail = rival != null || reporting != null
+    val showingDetail = rival != null || reporting != null || progressionPage != null
     val baseScroll = rememberSaveable(tab, saver = ScrollState.Saver) { ScrollState(0) }
     fun showTab(route: Tab) {
         rival = null
         reporting = null
         challenge = false
         sentAt = null
+        progressionPage = null
         tab = route
     }
     BackHandler(enabled = showingDetail) {
         if (!session.busy) {
             when {
+                progressionPage != null -> progressionPage = null
                 reporting != null -> reporting = null
                 sentAt != null -> { sentAt = null; challenge = false }
                 challenge -> challenge = false
@@ -392,7 +395,9 @@ private fun Dashboard(player: Player, session: SessionModel) {
         val selected = rival
         val result = reporting
         val submitted = sentAt
+        val detail = progressionPage
         val routeKey = when {
+            detail != null -> "progression-${detail.name}"
             submitted != null && selected != null -> "sent-${selected.id}"
             result != null -> "result-${result.id}"
             selected != null -> if (challenge) "challenge-${selected.id}" else "rival-${selected.id}"
@@ -403,6 +408,13 @@ private fun Dashboard(player: Player, session: SessionModel) {
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 when {
+                    detail != null -> {
+                        BackLink("Volver a Inicio") { progressionPage = null }
+                        when (detail) {
+                            ProgressionPage.Energy -> EnergyCheckout()
+                            ProgressionPage.Missions -> MissionCatalog(player, session)
+                        }
+                    }
                     result != null -> {
                         BackLink("Volver a Retos", !session.busy) { reporting = null }
                         ResultEditor(result, session) { reporting = null }
@@ -429,7 +441,7 @@ private fun Dashboard(player: Player, session: SessionModel) {
                             CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).size(24.dp), color = Purple)
                         }
                         when (tab) {
-                            Tab.Home -> Home(player, session) { showTab(it) }
+                            Tab.Home -> Home(player, session, { showTab(it) }) { progressionPage = it }
                             Tab.Ranking, Tab.Challenge -> RankingScreen(player, session.ranking) { rival = it }
                             Tab.Duels -> Duels(session, duelGroup, { duelGroup = it }, { rival = it }, { reporting = it }) { duel, action ->
                                 if (action == DuelAction.Cancel || action == DuelAction.Reject) decision = duel to action
@@ -622,17 +634,17 @@ private fun Hero(player: Player, rank: Int?) {
 }
 
 @Composable
-private fun Home(player: Player, session: SessionModel, go: (Tab) -> Unit) {
+private fun Home(player: Player, session: SessionModel, go: (Tab) -> Unit, open: (ProgressionPage) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy((-35).dp)) {
             Hero(player, session.ranking?.position)
             Sheet(Modifier.padding(horizontal = 8.dp).fillMaxWidth()) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Metric("RANK POINTS", player.score.toString(), R.drawable.icon_trophy, Gold, Modifier.weight(1f))
+                    Metric("PUNTOS RANK", player.score.toString(), R.drawable.icon_trophy, Gold, Modifier.weight(1f))
                     Box(Modifier.width(1.dp).height(77.dp).background(Purple.copy(alpha = .10f)))
-                    Metric("ENERGÍA", "—", R.drawable.icon_bolt, Blue, Modifier.weight(1f))
+                    Metric("ENERGÍA", "Recargar", R.drawable.icon_bolt, Blue, Modifier.weight(1f).clickable { open(ProgressionPage.Energy) })
                     Box(Modifier.width(1.dp).height(77.dp).background(Purple.copy(alpha = .10f)))
-                    Metric("RETO DIARIO", "—", R.drawable.icon_calendarcheck, Mint, Modifier.weight(1f))
+                    Metric("RETOS DIARIOS", "Ver 7 retos", R.drawable.icon_calendarcheck, Mint, Modifier.weight(1f).clickable { open(ProgressionPage.Missions) })
                 }
             }
         }
@@ -1311,6 +1323,161 @@ private fun ChallengeChoice(title: String, icon: Int, options: List<Choice>, sel
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Label(option.name, 13)
                 if (option.id == selected) Label("✓", 14, Purple)
+            }
+        }
+    }
+}
+
+private enum class ProgressionPage { Energy, Missions }
+private enum class TopUpStep { Packs, Review, Complete }
+
+@Composable
+private fun EnergyCheckout() {
+    var step by rememberSaveable { mutableStateOf(TopUpStep.Packs) }
+    var amount by rememberSaveable { mutableIntStateOf(3) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Label("Recargar energía", 24, weight = FontWeight.Black)
+        Label("Modo demostración · Sin cobros", 13, Purple, FontWeight.Black)
+        Sheet(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                when (step) {
+                    TopUpStep.Packs -> {
+                        Label("Elige una recarga", 17, weight = FontWeight.Black)
+                        listOf(1, 3, 5).forEach { pack ->
+                            val chosen = amount == pack
+                            val shape = RoundedCornerShape(12.dp)
+                            Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clip(shape)
+                                .background(if (chosen) Purple.copy(alpha = .08f) else Color.White)
+                                .border(1.dp, if (chosen) Purple else Slate.copy(alpha = .12f), shape)
+                                .clickable { amount = pack }.padding(horizontal = 13.dp),
+                                horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Glyph(R.drawable.icon_bolt, 19, Blue)
+                                Label("+$pack energía", 15, weight = FontWeight.Black, modifier = Modifier.weight(1f))
+                                RadioButton(selected = chosen, onClick = null)
+                            }
+                        }
+                        Primary("Continuar", true) { step = TopUpStep.Review }
+                    }
+                    TopUpStep.Review -> {
+                        Label("Resumen de compra", 17, weight = FontWeight.Black)
+                        CheckoutLine("Recarga", "+$amount energía")
+                        CheckoutLine("Método de pago", "Pendiente de integración")
+                        CheckoutLine("Total a cobrar en demo", "0")
+                        Primary("Simular compra", true) { step = TopUpStep.Complete }
+                        TextButton(onClick = { step = TopUpStep.Packs }) { Label("Cambiar recarga", 14, Purple, FontWeight.Black) }
+                    }
+                    TopUpStep.Complete -> {
+                        Label("Simulación completada", 20, weight = FontWeight.Black)
+                        Label("Probaste una recarga de $amount unidades. La demostración mantiene tu saldo actual.", 14, Slate)
+                        Primary("Ver recargas", true) { step = TopUpStep.Packs }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CheckoutLine(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Label(label, 13, Slate, FontWeight.Black, Modifier.weight(1f))
+        Label(value, 13, weight = FontWeight.Black, modifier = Modifier.weight(1f), align = TextAlign.End)
+    }
+}
+
+private enum class MissionStatus(val label: String, val tone: Color) {
+    Awarded("Puntos acreditados", Mint),
+    Complete("Completado", Mint),
+    Pending("Pendiente", Purple),
+    Unavailable("Validación pendiente", Slate),
+}
+
+private data class Mission(val id: String, val title: String, val detail: String, val points: Int, val status: MissionStatus)
+
+@Composable
+private fun MissionCatalog(player: Player, session: SessionModel) {
+    val zone = remember { java.time.ZoneId.of("America/Lima") }
+    val date by produceState(initialValue = java.time.LocalDate.now(zone), key1 = zone) {
+        while (true) {
+            value = java.time.LocalDate.now(zone)
+            kotlinx.coroutines.delay(60_000)
+        }
+    }
+    var awarded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var revision by remember { mutableIntStateOf(0) }
+    var issue by remember { mutableStateOf(false) }
+    var serverAwards by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(date, session.duels, revision) {
+        issue = false
+        awarded = try {
+            val result = session.missionAwards()
+            serverAwards = result != null
+            result.orEmpty()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            issue = true
+            emptySet()
+        }
+    }
+
+    val today = session.duels.filter { duel ->
+        duel.status == "completed" && runCatching {
+            OffsetDateTime.parse(duel.completedAt).atZoneSameInstant(zone).toLocalDate() == date
+        }.getOrDefault(false)
+    }
+    val rivals = today.mapNotNull { it.rival?.id }.toSet().size
+    val currentUser = session.profile?.userId
+    val rankedWin = currentUser != null && today.any { it.ranked && it.winnerId == currentUser }
+    fun status(id: String, done: Boolean?) = when {
+        id in awarded -> MissionStatus.Awarded
+        done == true -> MissionStatus.Complete
+        done == false -> MissionStatus.Pending
+        else -> MissionStatus.Unavailable
+    }
+    val daily = listOf(
+        Mission("D01", "Completa un duelo rankeado", "Termina un duelo rankeado y confirma el resultado.", 15, status("D01", today.any { it.ranked })),
+        Mission("D02", "Completa un duelo amistoso", "Termina un amistoso y confirma el resultado.", 15, status("D02", today.any { it.friendly })),
+        Mission("D04", "Entrena durante 20 minutos", "Registra un entrenamiento de al menos 20 minutos.", 15, status("D04", null)),
+        Mission("D08", "Agrega un nuevo amigo", "La primera solicitud de amistad entre ambas cuentas debe estar aceptada.", 5, status("D08", null)),
+        Mission("D09", "Completa un partido sin abandonar", "Termina un partido confirmado y sin sanción.", 15, status("D09", null)),
+        Mission("D10", "Gana un duelo rankeado", "Tu victoria debe quedar confirmada.", 15, status("D10", rankedWin)),
+        Mission("D11", "Juega contra 2 rivales diferentes", "${minOf(2, rivals)}/2 rivales en duelos confirmados.", 15, status("D11", rivals >= 2)),
+    )
+    val played = (session.summary?.completed ?: 0) > 0 || session.duels.any { it.status == "completed" }
+    val unique = listOf(
+        Mission("H03", "Completa tu primer duelo", "Confirma el resultado de tu primer partido.", 15, status("H03", played)),
+        Mission("H01", "Verifica tu número de celular", "Confirma tu número con un código de verificación.", 15, status("H01", null)),
+        Mission("H02", "Elige tu estilo de juego", "Guarda un estilo válido en tu perfil.", 25, status("H02", player.style.isNotBlank())),
+    )
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Label("Retos diarios", 24, weight = FontWeight.Black)
+        val complete = daily.count { it.status == MissionStatus.Complete || it.status == MissionStatus.Awarded }
+        Label("$complete de ${daily.size} completados · Día de Lima", 14, Slate)
+        if (serverAwards == false) Label("Acreditación de puntos pendiente de activar en el servidor.", 12, Slate)
+        daily.forEach { MissionCard(it) }
+        Label("Hitos únicos", 19, weight = FontWeight.Black)
+        unique.forEach { MissionCard(it) }
+        val error = session.error ?: if (issue) "No se pudo consultar la acreditación de puntos." else null
+        error?.let { Label(it, 13, Rose) }
+        TextButton(enabled = !session.busy, onClick = { session.refresh(); revision++ }) {
+            Label("Actualizar progreso", 14, Purple, FontWeight.Black)
+        }
+    }
+}
+
+@Composable
+private fun MissionCard(mission: Mission) {
+    Sheet(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Label(mission.title, 15, weight = FontWeight.Black)
+            Label(mission.detail, 13, Slate)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Label(mission.status.label, 11, mission.status.tone, FontWeight.Black,
+                    Modifier.background(mission.status.tone.copy(alpha = .10f), CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 4.dp))
+                Label("+${mission.points} pts rank", 11, Purple, FontWeight.Black)
             }
         }
     }

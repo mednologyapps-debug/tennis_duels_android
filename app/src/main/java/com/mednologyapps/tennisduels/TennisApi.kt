@@ -57,6 +57,7 @@ internal data class Duel(
     val address: String, val mode: String, val setsToWin: Int, val type: String, val ranked: Boolean,
     val wager: Int, val date: String, val updated: String, val games: List<Game>, val winnerId: Int?,
     val pointsWon: Int, val pointsLost: Int, val actions: Set<String>,
+    val completedAt: String = "", val friendly: Boolean = false,
 ) {
     val pending get() = actions.any { it in setOf("accept", "report", "confirm") }
     val done get() = status in setOf("completed", "rejected", "cancelled")
@@ -166,7 +167,8 @@ internal class TennisApi(baseUrl: String) {
             item.objects("games").map { Game(it.getInt("challenger_score"), it.getInt("challenged_score")) },
             if (item.isNull("winner_id")) null else item.optInt("winner_id"),
             item.optInt("points_won"), item.optInt("points_lost"),
-            actions?.keys()?.asSequence()?.filter { actions.optBoolean(it) }?.toSet().orEmpty())
+            actions?.keys()?.asSequence()?.filter { actions.optBoolean(it) }?.toSet().orEmpty(),
+            item.optString("completed_at"), type?.has("affects_score") == true && !type.optBoolean("affects_score"))
     }
 
     suspend fun transition(id: Int, action: DuelAction, token: String) {
@@ -193,6 +195,12 @@ internal class TennisApi(baseUrl: String) {
     suspend fun createDuel(rivalId: Int, mode: Int, venue: Int, type: Int, date: Instant, wager: Int, token: String) {
         request("duels", token, JSONObject().put("challenged_id", rivalId).put("duel_modality_id", mode)
             .put("venue_id", venue).put("match_type_id", type).put("scheduled_at", date.toString()).put("wagered_score", wager))
+    }
+
+    suspend fun missionAwards(token: String): Set<String> {
+        val data = request("missions", token)
+        val awards = data.optJSONArray("awarded") ?: return emptySet()
+        return (0 until awards.length()).map { awards.getString(it) }.toSet()
     }
 
     suspend fun logout(token: String) {

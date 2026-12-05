@@ -86,9 +86,10 @@ internal class SessionModel : ViewModel() {
         if (profile?.player == null) {
             styles = api.styles(active)
         } else {
+            duels = api.duels(active)
+            profile = api.profile(active)
             ranking = api.ranking(active)
             summary = api.summary(active)
-            duels = api.duels(active)
         }
     }
 
@@ -96,7 +97,6 @@ internal class SessionModel : ViewModel() {
         val active = token ?: return
         runRequest {
             api.transition(duel.id, action, active)
-            profile = api.profile(active)
             load(active)
         }
     }
@@ -106,7 +106,6 @@ internal class SessionModel : ViewModel() {
         runRequest {
             api.report(duel.id, games, active)
             done()
-            profile = api.profile(active)
             load(active)
         }
     }
@@ -123,6 +122,15 @@ internal class SessionModel : ViewModel() {
             api.createDuel(rival, mode, venue, type, date, wager, active)
             done()
             load(active)
+        }
+    }
+
+    suspend fun missionAwards(): Set<String>? {
+        val active = token ?: return null
+        return try {
+            api.missionAwards(active).takeIf { token == active }
+        } catch (failure: ApiError) {
+            if (failure.status == 404) null else throw failure
         }
     }
 
