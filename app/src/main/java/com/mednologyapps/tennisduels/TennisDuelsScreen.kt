@@ -418,6 +418,7 @@ private fun Dashboard(player: Player, session: SessionModel) {
     var reporting by remember { mutableStateOf<Duel?>(null) }
     var decision by remember { mutableStateOf<Pair<Duel, DuelAction>?>(null) }
     var challenge by remember { mutableStateOf(false) }
+    var missionRanked by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var sentAt by remember { mutableStateOf<java.time.Instant?>(null) }
     var progressionPage by rememberSaveable { mutableStateOf<ProgressionPage?>(null) }
     var demoEnergy by rememberSaveable { mutableIntStateOf(5) }
@@ -460,12 +461,31 @@ private fun Dashboard(player: Player, session: SessionModel) {
     val showingDetail = rival != null || reporting != null || progressionPage != null
     val baseScroll = rememberSaveable(tab, saver = ScrollState.Saver) { ScrollState(0) }
     fun showTab(route: Tab) {
+        missionRanked = null
         rival = null
         reporting = null
         challenge = false
         sentAt = null
         progressionPage = null
         tab = route
+    }
+    fun openMission(destination: MissionDestination) {
+        when (destination) {
+            MissionDestination.Ranked -> {
+                showTab(Tab.Ranking)
+                missionRanked = true
+            }
+            MissionDestination.Friendly -> {
+                showTab(Tab.Ranking)
+                missionRanked = false
+            }
+            MissionDestination.Rivals -> showTab(Tab.Ranking)
+            MissionDestination.ActiveDuels -> {
+                showTab(Tab.Duels)
+                duelGroup = DuelGroup.Active
+            }
+            MissionDestination.Profile -> showTab(Tab.Home)
+        }
     }
     fun openNotice(item: DuelNotice) {
         val index = notices.indexOfFirst { it.id == item.id }
@@ -548,7 +568,8 @@ private fun Dashboard(player: Player, session: SessionModel) {
                         }
                         when (detail) {
                             ProgressionPage.Energy -> EnergyCheckout(demoEnergy) { demoEnergy += it }
-                            ProgressionPage.Missions -> MissionCatalog(player, session, demoMarks.toSet(), goBack = { progressionPage = null }) { key ->
+                            ProgressionPage.Missions -> MissionCatalog(player, session, demoMarks.toSet(),
+                                goBack = { progressionPage = null }, openDestination = ::openMission) { key ->
                                 if (key !in demoMarks) demoMarks = ArrayList(demoMarks + key)
                             }
                             ProgressionPage.Notices -> NotificationInbox(notices, foreground, { openNotice(it) }, {
@@ -570,7 +591,7 @@ private fun Dashboard(player: Player, session: SessionModel) {
                     }
                     selected != null && challenge -> {
                         BackLink("Volver al perfil", !session.busy) { challenge = false }
-                        Challenge(player, selected, session) { sentAt = it }
+                        Challenge(player, selected, session, missionRanked) { sentAt = it }
                     }
                     selected != null -> {
                         BackLink(if (tab == Tab.Duels) "Volver a Retos" else "Volver a Rivales") { rival = null }
@@ -1256,7 +1277,8 @@ private fun ScoreField(value: String, change: (String) -> Unit, label: String, m
 }
 
 @Composable
-private fun Challenge(player: Player, rival: Player, session: SessionModel, done: (java.time.Instant) -> Unit) {
+private fun Challenge(player: Player, rival: Player, session: SessionModel, preferredRanked: Boolean?,
+    done: (java.time.Instant) -> Unit) {
     var options by remember(rival.id) { mutableStateOf<Pair<Int, Catalog>?>(null) }
     var failure by remember(rival.id) { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -1270,7 +1292,12 @@ private fun Challenge(player: Player, rival: Player, session: SessionModel, done
     LaunchedEffect(rival.id, reload) {
         failure = null
         try {
-            options = session.challengeOptions(rival)
+            val loaded = session.challengeOptions(rival)
+            if (type == 0 && preferredRanked != null) {
+                val catalog = loaded.second
+                type = catalog.types.firstOrNull { (it.id in catalog.rankedTypes) == preferredRanked }?.id ?: 0
+            }
+            options = loaded
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -1512,6 +1539,8 @@ private fun CheckoutLine(label: String, value: String) {
     }
 }
 
+private enum class MissionDestination { Ranked, Friendly, Rivals, ActiveDuels, Profile }
+
 private enum class MissionBoard(val label: String) { Daily("Diarios"), Milestones("Hitos") }
 
 private enum class MissionStatus(val label: String) {
@@ -1532,7 +1561,7 @@ private data class Mission(val id: String, val title: String, val detail: String
 
 @Composable
 private fun MissionCatalog(player: Player, session: SessionModel, marked: Set<String>,
-    goBack: () -> Unit, simulate: (String) -> Unit) {
+    goBack: () -> Unit, openDestination: (MissionDestination) -> Unit, simulate: (String) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val claims = remember(context, player.id) {
         context.getSharedPreferences("tennisduels.demo.claims.${player.id}", android.content.Context.MODE_PRIVATE)
@@ -1617,8 +1646,19 @@ private fun MissionCatalog(player: Player, session: SessionModel, marked: Set<St
                             val key = "$period-${mission.id}"
                             val redeemed = key in claimed
                             val unlocked = redeemed || mission.status == MissionStatus.Complete || key in marked
+                            val destination = when (mission.id) {
+                                "D01", "D10" -> MissionDestination.Ranked
+                                "D02" -> MissionDestination.Friendly
+                                "D09" -> MissionDestination.ActiveDuels
+                                "D11", "H03" -> MissionDestination.Rivals
+                                "H02" -> MissionDestination.Profile.takeIf { player.style.isNotBlank() }
+                                else -> null
+                            }
                             MissionCard(mission, unlocked, redeemed, columns == 2, Modifier.weight(1f),
-                                openDetails = { detailId = mission.id }) {
+                                openLabel = if (destination == null) "Ver detalle" else "Ir a la actividad",
+                                openDetails = {
+                                    if (destination == null) detailId = mission.id else openDestination(destination)
+                                }) {
                                 if (unlocked && !claims.contains(key)) {
                                     claims.edit().putInt(key, mission.points).apply()
                                     claimed = claimed + (key to mission.points)
@@ -1647,6 +1687,7 @@ private fun MissionCatalog(player: Player, session: SessionModel, marked: Set<St
                     BackLink("Volver") { detailId = null }
                     Label(mission.title, 24, Ink, FontWeight.Black, Modifier.semantics { heading() })
                     Label(mission.detail, 15, Slate, FontWeight.Normal)
+                    Label("Esta función aún no está disponible en la app.", 13, Slate)
                     if (mission.status != MissionStatus.Complete && key !in marked && key !in claimed) {
                         Primary("Simular finalización", true) {
                             simulate(key)
@@ -1682,12 +1723,12 @@ private fun MissionProgress(total: Int, complete: Int, tested: Int, points: Int,
 
 @Composable
 private fun MissionCard(mission: Mission, unlocked: Boolean, claimed: Boolean, compact: Boolean,
-    modifier: Modifier, openDetails: () -> Unit, claim: () -> Unit) {
+    modifier: Modifier, openLabel: String, openDetails: () -> Unit, claim: () -> Unit) {
     val shape = RoundedCornerShape(20.dp)
     val canClaim = unlocked && !claimed
     Column(modifier.clip(shape).background(Color.White).border(1.dp, Lilac, shape).padding(9.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Ver detalle", onClick = openDetails)
+        Box(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = openLabel, onClick = openDetails)
             .semantics {
                 contentDescription = "${mission.title}, ${if (unlocked) "Completado" else mission.status.label}, ${mission.points} puntos"
             }) {
@@ -1696,7 +1737,7 @@ private fun MissionCard(mission: Mission, unlocked: Boolean, claimed: Boolean, c
                     if (mission.id.startsWith("H")) {
                         MilestoneIllustration(mission.id, unlocked)
                     } else {
-                        MissionIllustration(MissionArt.forMission(mission.id), unlocked)
+                        MissionIllustration(mission.id, unlocked)
                     }
                 }
                 Box(Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(min = 36.dp).clearAndSetSemantics {},
@@ -1757,7 +1798,6 @@ private fun MilestoneIllustration(id: String, unlocked: Boolean) {
 
         when (id) {
             "H03" -> {
-                ellipse(18f, 104f, 84f, 10f, 0xFFF2E8FD)
                 polygon(0xFF492194, listOf(Offset(19f, 10f), Offset(48f, 10f), Offset(72f, 49f), Offset(47f, 59f)))
                 polygon(0xFF712ADE, listOf(Offset(69f, 10f), Offset(101f, 10f), Offset(74f, 59f), Offset(49f, 59f)))
                 polygon(0xFF9E61F0, listOf(Offset(77f, 10f), Offset(90f, 10f), Offset(65f, 53f), Offset(58f, 48f)))
@@ -1782,12 +1822,6 @@ private fun MilestoneIllustration(id: String, unlocked: Boolean) {
                 ellipse(68f, 85f, 8f, 8f, 0xFFAB6B19)
             }
             "H01" -> {
-                ellipse(14f, 102f, 90f, 9f, 0xFFEFE9F7)
-                polygon(0xFFCFC3EA, listOf(Offset(13f, 59f), Offset(97f, 59f), Offset(111f, 83f), Offset(5f, 83f)))
-                polygon(0xFFE6DDF5, listOf(Offset(17f, 63f), Offset(94f, 63f), Offset(103f, 78f), Offset(12f, 78f)))
-                stroke(0xFFC2B6DA, 3.0f, listOf(Offset(10f, 84f), Offset(10f, 98f)))
-                stroke(0xFFC2B6DA, 3.0f, listOf(Offset(105f, 84f), Offset(105f, 98f)))
-                stroke(0xFFAFA0CC, 3.0f, listOf(Offset(15f, 58f), Offset(15f, 52f), Offset(98f, 52f), Offset(98f, 58f)))
                 rounded(38f, 14f, 47f, 89f, 11f, 0xFF393455)
                 rounded(42f, 18f, 39f, 81f, 8f, 0xFFE0D8F4)
                 polygon(0xFFEBE7F9, listOf(Offset(42f, 30f), Offset(80f, 18f), Offset(80f, 39f), Offset(42f, 63f)))
@@ -1798,7 +1832,6 @@ private fun MilestoneIllustration(id: String, unlocked: Boolean) {
                 rounded(74f, 69f, 4f, 10f, 1f, 0xFFFFFFFF)
             }
             "H02" -> {
-                ellipse(12f, 101f, 96f, 11f, 0xFFF1E9FC)
                 ellipse(58f, 45f, 51f, 51f, 0xFFAD83F1)
                 ellipse(64f, 51f, 39f, 39f, 0xFFEEE4FE)
                 ellipse(70f, 57f, 27f, 27f, 0xFFB993F3)
@@ -1816,89 +1849,22 @@ private fun MilestoneIllustration(id: String, unlocked: Boolean) {
     }
 }
 
-private enum class MissionPalette(val ink: Color, val paper: Color) {
-    Violet(Purple, Lilac),
-    Warm(Color(0xFFAD4F33), Peach),
-    Teal(Color(0xFF0D7861), Color(0xFFDBF5ED)),
-}
-
-private enum class MissionMotif { Court, Award, Motion }
-
-private data class MissionArt(
-    val main: Int?,
-    val badge: Int,
-    val palette: MissionPalette,
-    val motif: MissionMotif,
-) {
-    companion object {
-        fun forMission(id: String): MissionArt = when (id) {
-            "D01" -> MissionArt(R.drawable.icon_paddle, R.drawable.icon_chart, MissionPalette.Violet, MissionMotif.Court)
-            "D02" -> MissionArt(R.drawable.icon_users, R.drawable.icon_paddle, MissionPalette.Teal, MissionMotif.Court)
-            "D04" -> MissionArt(R.drawable.icon_clock, R.drawable.icon_bolt, MissionPalette.Warm, MissionMotif.Motion)
-            "D08" -> MissionArt(R.drawable.icon_user, R.drawable.icon_star, MissionPalette.Teal, MissionMotif.Motion)
-            "D09" -> MissionArt(R.drawable.icon_calendarcheck, R.drawable.icon_paddle, MissionPalette.Violet, MissionMotif.Court)
-            "D10" -> MissionArt(R.drawable.icon_trophy, R.drawable.icon_star, MissionPalette.Warm, MissionMotif.Award)
-            "D11" -> MissionArt(R.drawable.icon_swords, R.drawable.icon_users, MissionPalette.Violet, MissionMotif.Court)
-            "H01" -> MissionArt(null, R.drawable.icon_lock, MissionPalette.Teal, MissionMotif.Motion)
-            "H02" -> MissionArt(R.drawable.icon_target, R.drawable.icon_paddle, MissionPalette.Violet, MissionMotif.Motion)
-            else -> MissionArt(R.drawable.icon_medal, R.drawable.icon_paddle, MissionPalette.Warm, MissionMotif.Award)
-        }
-    }
-}
-
 @Composable
-private fun MissionIllustration(art: MissionArt, unlocked: Boolean) {
-    val tint = if (unlocked) art.palette.ink else Color(0xFF676976)
-    val paper = if (unlocked) art.palette.paper else Color(0xFFF2F2F3)
-    Box(Modifier.fillMaxWidth().height(124.dp).clip(RoundedCornerShape(17.dp))
-        .background(Brush.linearGradient(listOf(Color.White, paper))), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.matchParentSize()) {
-            val line = tint.copy(alpha = .23f)
-            val stroke = Stroke(1.dp.toPx())
-            when (art.motif) {
-                MissionMotif.Court -> {
-                    val left = center.x - 64.dp.toPx()
-                    val top = 21.dp.toPx()
-                    val width = 128.dp.toPx()
-                    val height = 62.dp.toPx()
-                    val xInset = 10.dp.toPx()
-                    val yInset = 8.dp.toPx()
-                    drawRoundRect(line, Offset(left, top), Size(width, height), CornerRadius(6.dp.toPx()), style = stroke)
-                    drawRect(line, Offset(left + xInset, top + yInset),
-                        Size(width - 2 * xInset, height - 2 * yInset), style = stroke)
-                    drawLine(line, Offset(center.x, top), Offset(center.x, top + height), stroke.width)
-                }
-                MissionMotif.Award -> {
-                    drawCircle(line, 40.dp.toPx(), style = stroke)
-                    drawCircle(line, 49.dp.toPx(), style = stroke)
-                }
-                MissionMotif.Motion -> repeat(3) { index ->
-                    val y = (41 + index * 12).dp.toPx()
-                    val reach = (57 - index * 4).dp.toPx()
-                    val tilt = 9.dp.toPx()
-                    drawLine(line, Offset(center.x - reach, y + tilt), Offset(center.x + reach, y - tilt), stroke.width)
-                }
-            }
-        }
-        Box(Modifier.size(64.dp).background(Color.White.copy(alpha = .84f), CircleShape)
-            .border(1.dp, tint.copy(alpha = .18f), CircleShape), contentAlignment = Alignment.Center) {
-            if (art.main != null) {
-                Glyph(art.main, 37, tint)
-            } else {
-                Canvas(Modifier.size(33.dp)) {
-                    val width = 18.dp.toPx()
-                    val inset = 3.dp.toPx()
-                    drawRoundRect(tint, Offset(center.x - width / 2, inset), Size(width, size.height - 2 * inset),
-                        CornerRadius(4.dp.toPx()), style = Stroke(2.dp.toPx()))
-                    drawLine(tint, Offset(center.x - inset, size.height - 8.dp.toPx()),
-                        Offset(center.x + inset, size.height - 8.dp.toPx()), 2.dp.toPx())
-                }
-            }
-        }
-        Box(Modifier.offset(x = 34.dp, y = 23.dp).size(29.dp).background(Color.White, CircleShape)
-            .border(1.dp, tint.copy(alpha = .20f), CircleShape), contentAlignment = Alignment.Center) {
-            Glyph(art.badge, 16, tint)
-        }
+private fun MissionIllustration(id: String, unlocked: Boolean) {
+    val warm = Color(0xFFAD4F33)
+    val teal = Color(0xFF0D7861)
+    val (icon, color) = when (id) {
+        "D01" -> R.drawable.icon_paddle to Purple
+        "D02" -> R.drawable.icon_users to teal
+        "D04" -> R.drawable.icon_clock to warm
+        "D08" -> R.drawable.icon_user to teal
+        "D09" -> R.drawable.icon_calendarcheck to Purple
+        "D10" -> R.drawable.icon_trophy to warm
+        "D11" -> R.drawable.icon_swords to Purple
+        else -> R.drawable.icon_medal to Purple
+    }
+    Box(Modifier.fillMaxWidth().height(124.dp), contentAlignment = Alignment.Center) {
+        Glyph(icon, 62, if (unlocked) color else Color(0xFF777983))
     }
 }
 
