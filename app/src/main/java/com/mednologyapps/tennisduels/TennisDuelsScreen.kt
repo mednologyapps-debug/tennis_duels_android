@@ -41,7 +41,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -336,7 +337,27 @@ private fun Dashboard(player: Player, session: SessionModel) {
     var reporting by remember { mutableStateOf<Duel?>(null) }
     var decision by remember { mutableStateOf<Pair<Duel, DuelAction>?>(null) }
     var challenge by remember { mutableStateOf(false) }
+    var sentAt by remember { mutableStateOf<java.time.Instant?>(null) }
     val pending = session.summary?.pending ?: 0
+    val showingDetail = rival != null || reporting != null
+    val baseScroll = rememberSaveable(tab, saver = ScrollState.Saver) { ScrollState(0) }
+    fun showTab(route: Tab) {
+        rival = null
+        reporting = null
+        challenge = false
+        sentAt = null
+        tab = route
+    }
+    BackHandler(enabled = showingDetail) {
+        if (!session.busy) {
+            when {
+                reporting != null -> reporting = null
+                sentAt != null -> { sentAt = null; challenge = false }
+                challenge -> challenge = false
+                else -> rival = null
+            }
+        }
+    }
     Column(Modifier.widthIn(max = 650.dp).fillMaxSize()) {
         Column(Modifier.fillMaxWidth().background(Glass.copy(alpha = .36f)).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -354,43 +375,78 @@ private fun Dashboard(player: Player, session: SessionModel) {
                         }
                     }
                     Box(Modifier.size(40.dp).shadow(3.dp, CircleShape).background(Glass, CircleShape)
-                        .clickable { tab = Tab.Duels }.semantics { contentDescription = "Notificaciones de retos" },
+                        .clickable { showTab(Tab.Duels) }.semantics { contentDescription = "Notificaciones de retos" },
                         contentAlignment = Alignment.Center) {
                         Glyph(R.drawable.icon_bell, 22, Ink)
                         Badge(pending, Modifier.align(Alignment.TopEnd).offset(5.dp, (-5).dp))
                     }
                 }
             }
-            if (tab != Tab.Duels) Row(Modifier.fillMaxWidth().background(Glass.copy(alpha = .46f), RoundedCornerShape(16.dp)).padding(4.dp),
+            if (tab != Tab.Duels && !showingDetail) Row(Modifier.fillMaxWidth().background(Glass.copy(alpha = .46f), RoundedCornerShape(16.dp)).padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Segment("YO", R.drawable.icon_user, tab == Tab.Home, Modifier.weight(1f)) { tab = Tab.Home }
                 Segment("RIVALES", R.drawable.icon_users, tab == Tab.Ranking || tab == Tab.Challenge,
                     Modifier.weight(1f)) { tab = Tab.Ranking }
             }
         }
-        key(tab) {
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                ErrorState(session)
-                if (session.busy && session.ranking == null) {
-                    CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).size(24.dp), color = Purple)
-                }
-                when (tab) {
-                    Tab.Home -> Home(player, session) { tab = it }
-                    Tab.Ranking, Tab.Challenge -> RankingScreen(player, session.ranking) { rival = it }
-                    Tab.Duels -> Duels(session, duelGroup, { duelGroup = it }, { rival = it }, { reporting = it }) { duel, action ->
-                        if (action == DuelAction.Cancel || action == DuelAction.Reject) decision = duel to action
-                        else session.act(duel, action)
+        val selected = rival
+        val result = reporting
+        val submitted = sentAt
+        val routeKey = when {
+            submitted != null && selected != null -> "sent-${selected.id}"
+            result != null -> "result-${result.id}"
+            selected != null -> if (challenge) "challenge-${selected.id}" else "rival-${selected.id}"
+            else -> tab.name
+        }
+        key(routeKey) {
+            val scroll = if (showingDetail) rememberScrollState() else baseScroll
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                when {
+                    result != null -> {
+                        BackLink("Volver a Retos", !session.busy) { reporting = null }
+                        ResultEditor(result, session) { reporting = null }
                     }
-                    Tab.Tournaments -> Unit
+                    selected != null && submitted != null -> {
+                        ChallengeSent(selected, submitted, {
+                            showTab(Tab.Duels)
+                            duelGroup = DuelGroup.Active
+                        }) { sentAt = null; challenge = false }
+                    }
+                    selected != null && challenge -> {
+                        BackLink("Volver al perfil", !session.busy) { challenge = false }
+                        Challenge(player, selected, session) { sentAt = it }
+                    }
+                    selected != null -> {
+                        BackLink(if (tab == Tab.Duels) "Volver a Retos" else "Volver a Rivales") { rival = null }
+                        Hero(selected, selected.rank)
+                        PlayerDetails(player, selected)
+                        if (selected.id != player.id) Primary("Retar 1 vs 1", true) { challenge = true }
+                    }
+                    else -> {
+                        ErrorState(session)
+                        if (session.busy && session.ranking == null) {
+                            CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).size(24.dp), color = Purple)
+                        }
+                        when (tab) {
+                            Tab.Home -> Home(player, session) { showTab(it) }
+                            Tab.Ranking, Tab.Challenge -> RankingScreen(player, session.ranking) { rival = it }
+                            Tab.Duels -> Duels(session, duelGroup, { duelGroup = it }, { rival = it }, { reporting = it }) { duel, action ->
+                                if (action == DuelAction.Cancel || action == DuelAction.Reject) decision = duel to action
+                                else session.act(duel, action)
+                            }
+                            Tab.Tournaments -> Unit
+                        }
+                    }
                 }
             }
         }
         Row(Modifier.fillMaxWidth().background(Glass), verticalAlignment = Alignment.Bottom) {
             Tab.entries.forEach { item ->
+                val active = (if (challenge) Tab.Challenge else tab) == item
                 val color = if (item == Tab.Tournaments) Slate.copy(alpha = .52f)
-                    else if (item == tab || item == Tab.Challenge) Purple else Slate
-                Column(Modifier.weight(1f).heightIn(min = 72.dp).clickable(enabled = item != Tab.Tournaments) { tab = item }
+                    else if (active || item == Tab.Challenge) Purple else Slate
+                Column(Modifier.weight(1f).heightIn(min = 72.dp).clickable(enabled = item != Tab.Tournaments) { showTab(item) }
                     .padding(bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom)) {
                     if (item == Tab.Challenge) {
@@ -400,7 +456,7 @@ private fun Dashboard(player: Player, session: SessionModel) {
                         }
                     } else {
                         Box(Modifier.width(46.dp).height(33.dp).background(
-                            if (item == tab) Purple.copy(alpha = .10f) else Color.Transparent, RoundedCornerShape(12.dp)),
+                            if (active) Purple.copy(alpha = .10f) else Color.Transparent, RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center) {
                             Glyph(item.icon, 23, color)
                             if (item == Tab.Duels) Badge(pending, Modifier.align(Alignment.TopEnd).offset(4.dp, (-4).dp))
@@ -411,26 +467,6 @@ private fun Dashboard(player: Player, session: SessionModel) {
             }
         }
     }
-    rival?.let { selected ->
-        Dialog(onDismissRequest = { rival = null; challenge = false }) {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { rival = null; challenge = false }) { Label("Cerrar", color = Color.White) }
-                Hero(selected, selected.rank)
-                if (selected.id != player.id) {
-                    if (challenge) Challenge(player, selected, session) {
-                        rival = null
-                        challenge = false
-                        duelGroup = DuelGroup.Active
-                        tab = Tab.Duels
-                    }
-                    else Primary("Retar a ${selected.name}", true) { challenge = true }
-                }
-            }
-        }
-    }
-    reporting?.let { duel ->
-        ResultEditor(duel, session, { reporting = null })
-    }
     decision?.let { (duel, action) ->
         val cancel = action == DuelAction.Cancel
         AlertDialog(onDismissRequest = { decision = null },
@@ -440,6 +476,67 @@ private fun Dashboard(player: Player, session: SessionModel) {
             } },
             dismissButton = { TextButton(onClick = { decision = null }) { Label("Volver", color = Purple) } })
     }
+}
+
+@Composable
+private fun BackLink(title: String, enabled: Boolean = true, back: () -> Unit) {
+    Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Color.White.copy(alpha = .85f))
+        .clickable(enabled = enabled, onClick = back).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Label("‹", 18, Purple, FontWeight.Black)
+        Label(title, 13, Purple, FontWeight.Black)
+    }
+}
+
+@Composable
+private fun ChallengeSent(selected: Player, sentAt: java.time.Instant, viewDuels: () -> Unit, back: () -> Unit) {
+    Sheet(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(13.dp)) {
+            Box(Modifier.size(60.dp).background(Mint.copy(alpha = .13f), CircleShape), contentAlignment = Alignment.Center) {
+                Label("✓", 26, Mint, FontWeight.Black)
+            }
+            Label("¡Reto enviado!", 24, weight = FontWeight.Black)
+            Label("${selected.name} ya puede ver tu desafío en Mis retos y aceptarlo o rechazarlo.",
+                14, Slate, align = TextAlign.Center)
+            Label(duelDate(sentAt.atOffset(java.time.ZoneOffset.UTC).toString()), 12, Purple, FontWeight.Black)
+            Primary("Ver mis retos", true, viewDuels)
+            TextButton(onClick = back) { Label("Volver al perfil", 14, Purple, FontWeight.Black) }
+        }
+    }
+}
+
+@Composable
+private fun PlayerDetails(me: Player, selected: Player) {
+    val difference = selected.score - me.score
+    val membership = runCatching {
+        OffsetDateTime.parse(selected.createdAt).format(DateTimeFormatter.ofPattern("d 'de' MMMM 'de' yyyy", Locale("es", "PE")))
+    }.getOrDefault("—")
+    Sheet(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Label("FICHA DEL JUGADOR", 14, weight = FontWeight.Black, modifier = Modifier.padding(bottom = 4.dp))
+            PlayerDetail("Rank points", selected.score.toString(), Gold, R.drawable.icon_trophy)
+            PlayerDetail("Código", selected.playerCode.ifBlank { "—" }, Purple)
+            PlayerDetail("Miembro desde", membership, Mint, R.drawable.icon_calendar, divider = selected.id != me.id)
+            if (selected.id != me.id) {
+                PlayerDetail("Diferencia contigo", "${if (difference > 0) "+" else ""}$difference pts",
+                    Blue, R.drawable.icon_chart, if (difference > 0) Rose else Mint, false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerDetail(title: String, value: String, color: Color, icon: Int? = null, valueColor: Color = Ink, divider: Boolean = true) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(34.dp).background(color.copy(alpha = .12f), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+            if (icon == null) Label("#", 18, color, FontWeight.Black) else Glyph(icon, 17, color)
+        }
+        Label(title, 13, modifier = Modifier.weight(1f))
+        Label(value, 13, valueColor, FontWeight.Black, Modifier.weight(1f), align = TextAlign.End)
+    }
+    if (divider) HorizontalDivider(color = Purple.copy(alpha = .07f))
 }
 
 @Composable
@@ -972,9 +1069,8 @@ private fun ResultEditor(duel: Duel, session: SessionModel, close: () -> Unit) {
         }
     }
     val games = resultGames(mine, theirs, duel.received, count)
-    Dialog(onDismissRequest = { if (!session.busy) close() }) {
-        Sheet(Modifier.fillMaxWidth()) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
+    Sheet(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Label("Registrar resultado", 22, weight = FontWeight.Black)
                 Label("Completa los sets jugados. Cada set se gana a 11 con dos puntos de diferencia.", 13, Slate)
@@ -994,10 +1090,8 @@ private fun ResultEditor(duel: Duel, session: SessionModel, close: () -> Unit) {
                 Primary(if (session.busy) "Guardando…" else "Enviar resultado", games != null && !session.busy) {
                     games?.let { session.report(duel, it, close) }
                 }
-                TextButton(onClick = close, enabled = !session.busy) { Label("Cerrar", 13, Purple) }
             }
         }
-    }
 }
 
 private fun resultGames(mine: List<String>, theirs: List<String>, received: Boolean, needed: Int): List<Game>? {
@@ -1026,14 +1120,14 @@ private fun ScoreField(value: String, change: (String) -> Unit, label: String, m
 }
 
 @Composable
-private fun Challenge(player: Player, rival: Player, session: SessionModel, done: () -> Unit) {
+private fun Challenge(player: Player, rival: Player, session: SessionModel, done: (java.time.Instant) -> Unit) {
     var options by remember(rival.id) { mutableStateOf<Pair<Int, Catalog>?>(null) }
     var failure by remember(rival.id) { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var mode by remember { mutableIntStateOf(0) }
     var type by remember { mutableIntStateOf(0) }
     var venue by remember { mutableIntStateOf(0) }
-    var wager by remember { mutableStateOf("") }
+    var wager by remember { mutableStateOf("50") }
     var date by remember { mutableStateOf(java.time.ZonedDateTime.now().plusHours(1).withSecond(0).withNano(0)) }
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -1048,42 +1142,175 @@ private fun Challenge(player: Player, rival: Player, session: SessionModel, done
         }
     }
 
-    Sheet(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
-            Label("Desafiar a ${rival.name}", 20, weight = FontWeight.Black)
-            val loaded = options
-            if (loaded != null) {
-                val (rivalId, catalog) = loaded
-                fun label(choices: List<Choice>, id: Int) = choices.firstOrNull { it.id == id }?.name ?: "Selecciona"
-                Picker("Tipo de partida", label(catalog.types, type), catalog.types.map { it.id to it.name }, { type = it })
-                Picker("Modalidad", label(catalog.modes, mode), catalog.modes.map { it.id to it.name }, { mode = it })
-                Picker("Lugar", label(catalog.venues, venue), catalog.venues.map { it.id to it.name }, { venue = it })
-                Label("Fecha y hora")
-                TextButton(onClick = {
-                    android.app.DatePickerDialog(context, { _, year, month, day ->
-                        val selected = java.time.LocalDate.of(year, month + 1, day)
-                        date = java.time.ZonedDateTime.of(selected, date.toLocalTime(), date.zone)
-                        android.app.TimePickerDialog(context, { _, hour, minute ->
-                            date = date.withHour(hour).withMinute(minute)
-                        }, date.hour, date.minute, false).show()
-                    }, date.year, date.monthValue - 1, date.dayOfMonth).apply {
-                        datePicker.minDate = System.currentTimeMillis()
-                    }.show()
-                }) { Label(duelDate(date.toOffsetDateTime().toString()), 14, Purple) }
-                val ranked = type in catalog.rankedTypes
-                val cap = maxOf(catalog.minWager, minOf(player.score, rival.score))
-                if (ranked) Field("Apuesta (máx. $cap pts)", "0", wager, { wager = it }, R.drawable.icon_coins, KeyboardType.Number)
-                val score = if (ranked) wager.ifBlank { "0" }.toIntOrNull() else 0
-                session.error?.let { Label(it, 13, Rose) }
-                Primary(if (session.busy) "Enviando…" else "Enviar reto", !session.busy && mode > 0 && venue > 0 &&
-                    type > 0 && date.toInstant().isAfter(java.time.Instant.now()) && score != null && score in 0..cap) {
-                    score?.let { session.challenge(rivalId, mode, venue, type, date.toInstant(), it, done) }
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Label("Retar 1 vs 1", 24, weight = FontWeight.Black)
+            Label("Configura los detalles del partido y envía tu desafío.", 14, Slate)
+        }
+        Sheet(Modifier.fillMaxWidth(), gradient = true, radius = 26.dp) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Challenger(player, "TÚ", Modifier.weight(1f))
+                Box(Modifier.padding(top = 40.dp).size(42.dp).background(Color.White, CircleShape)
+                    .border(2.dp, Purple.copy(alpha = .12f), CircleShape), contentAlignment = Alignment.Center) {
+                    Label("VS", 14, Purple, FontWeight.Black)
                 }
-            } else if (failure != null) {
-                Label(failure.orEmpty(), 13, Rose)
-                TextButton(onClick = { reload++ }) { Label("Reintentar", 13, Purple) }
-            } else {
-                CircularProgressIndicator(Modifier.size(24.dp), color = Purple)
+                Challenger(rival, "RIVAL", Modifier.weight(1f))
+            }
+        }
+        val loaded = options
+        if (loaded == null) {
+            val error = failure
+            if (error != null) {
+                Sheet(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Label(error, 13, Rose)
+                        TextButton(onClick = { reload++ }) { Label("Reintentar", 13, Purple) }
+                    }
+                }
+            } else CircularProgressIndicator(Modifier.size(24.dp).align(Alignment.CenterHorizontally), color = Purple)
+        } else {
+            val (rivalId, catalog) = loaded
+            val ranked = type == 0 || type in catalog.rankedTypes
+            val cap = maxOf(catalog.minWager, minOf(player.score, rival.score))
+            val score = if (ranked) wager.toIntOrNull() else 0
+            if (ranked && score != null && score > 0) {
+                Sheet(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        MatchPoints("SI GANAS", "+$score pts", Mint, Modifier.weight(1f))
+                        Box(Modifier.width(1.dp).height(36.dp).background(Purple.copy(alpha = .10f)))
+                        MatchPoints("SI PIERDES", "−$score pts", Rose, Modifier.weight(1f))
+                    }
+                }
+            } else if (type > 0 && !ranked) {
+                Sheet(Modifier.fillMaxWidth()) {
+                    Label("Partido amistoso: se registra el resultado sin mover puntos.", 13, Slate,
+                        modifier = Modifier.padding(14.dp))
+                }
+            }
+            Sheet(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                    ChallengeSection("1", "TIPO DE PARTIDA")
+                    catalog.types.forEach { option ->
+                        val chosen = type == option.id
+                        val shape = RoundedCornerShape(13.dp)
+                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(shape)
+                            .background(if (chosen) Purple.copy(alpha = .08f) else Color.White)
+                            .border(1.dp, if (chosen) Purple else Slate.copy(alpha = .10f), shape)
+                            .clickable { type = option.id }.padding(9.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(36.dp).background(Purple.copy(alpha = .09f), RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center) {
+                                Glyph(if (option.id in catalog.rankedTypes) R.drawable.icon_chart else R.drawable.icon_users, 18)
+                            }
+                            Label(option.name, 14, weight = FontWeight.Black, modifier = Modifier.weight(1f))
+                            RadioButton(selected = chosen, onClick = null, modifier = Modifier.padding(end = 6.dp))
+                        }
+                    }
+                    ChallengeSection("2", "DETALLES")
+                    var expanded by remember { mutableIntStateOf(0) }
+                    ChallengeChoice("Modalidad", R.drawable.icon_trophy, catalog.modes, mode, expanded == 1,
+                        { expanded = if (expanded == 1) 0 else 1 }) { mode = it; expanded = 0 }
+                    ChallengeChoice("Ubicación / Club", R.drawable.icon_mappin, catalog.venues, venue, expanded == 2,
+                        { expanded = if (expanded == 2) 0 else 2 }) { venue = it; expanded = 0 }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FieldCaption("Fecha y hora", R.drawable.icon_clock)
+                        Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(12.dp))
+                            .background(Color.White).clickable {
+                                android.app.DatePickerDialog(context, { _, year, month, day ->
+                                    val picked = java.time.LocalDate.of(year, month + 1, day)
+                                    android.app.TimePickerDialog(context, { _, hour, minute ->
+                                        val time = java.time.LocalTime.of(hour, minute)
+                                        date = java.time.ZonedDateTime.of(picked, time, date.zone)
+                                    }, date.hour, date.minute, false).show()
+                                }, date.year, date.monthValue - 1, date.dayOfMonth).apply {
+                                    datePicker.minDate = System.currentTimeMillis()
+                                }.show()
+                            }.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Label(duelDate(date.toOffsetDateTime().toString()), 14)
+                            Glyph(R.drawable.icon_calendar, 16, Slate)
+                        }
+                    }
+                    if (ranked) {
+                        Field("Apuesta (pts)", "0", wager, { wager = it }, R.drawable.icon_coins, KeyboardType.Number)
+                        Label("Máximo $cap pts. Quien pierde nunca baja de 0.", 11, Slate)
+                    }
+                    session.error?.let { Label(it, 13, Rose) }
+                    Primary(if (session.busy) "Enviando…" else "Enviar reto",
+                        !session.busy && mode > 0 && venue > 0 && type > 0 &&
+                        date.toInstant().isAfter(java.time.Instant.now()) && score != null && score in 0..cap) {
+                        score?.let {
+                            val scheduled = date.toInstant()
+                            session.challenge(rivalId, mode, venue, type, scheduled, it) { done(scheduled) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Challenger(player: Player, caption: String, modifier: Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Label(caption, 10, Slate, FontWeight.Black)
+        Box(contentAlignment = Alignment.BottomCenter) {
+            Avatar(player.avatar, 63)
+            Label("LV ${player.level}", 9, Color.White, FontWeight.Black,
+                Modifier.background(Purple, CircleShape).padding(horizontal = 7.dp, vertical = 3.dp))
+        }
+        Label(player.fullName, 13, weight = FontWeight.Black, lines = 2, align = TextAlign.Center)
+        if (player.style.isNotBlank()) Label(player.style, 11, Purple)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            CountryFlag(player, 13)
+            Label("${player.score} pts", 11, Slate)
+        }
+    }
+}
+
+@Composable
+private fun MatchPoints(title: String, value: String, color: Color, modifier: Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Label(title, 10, Slate, FontWeight.Black)
+        Label(value, 16, color, FontWeight.Black)
+    }
+}
+
+@Composable
+private fun ChallengeSection(number: String, title: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(24.dp).background(Purple.copy(alpha = .09f), RoundedCornerShape(7.dp)),
+            contentAlignment = Alignment.Center) { Label(number, 11, Purple, FontWeight.Black) }
+        Label(title, 13, weight = FontWeight.Black)
+    }
+}
+
+@Composable
+private fun FieldCaption(title: String, icon: Int) {
+    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Glyph(icon, 16)
+        Label(title, 13, weight = FontWeight.Black)
+    }
+}
+
+@Composable
+private fun ChallengeChoice(title: String, icon: Int, options: List<Choice>, selected: Int, expanded: Boolean,
+    toggle: () -> Unit, choose: (Int) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FieldCaption(title, icon)
+        val value = options.firstOrNull { it.id == selected }?.name ?: "Selecciona"
+        Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(12.dp)).background(Color.White)
+            .clickable(onClick = toggle).semantics { contentDescription = "$title: $value" }.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Label(value, 14)
+            Label(if (expanded) "⌃" else "⌄", 16, Slate)
+        }
+        if (expanded) options.forEach { option ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(10.dp))
+                .background(Purple.copy(alpha = .06f)).clickable { choose(option.id) }.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Label(option.name, 13)
+                if (option.id == selected) Label("✓", 14, Purple)
             }
         }
     }
