@@ -7,6 +7,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -29,7 +32,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -532,11 +538,20 @@ private fun Dashboard(player: Player, session: SessionModel) {
         }
         key(routeKey) {
             val scroll = if (showingDetail) rememberScrollState() else baseScroll
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            val missionsVisible = detail == ProgressionPage.Missions
+            Column(Modifier.weight(1f).fillMaxWidth()
+                .background(if (missionsVisible) MissionBoardColor.Background else Color.Transparent)
+                .verticalScroll(scroll).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(if (missionsVisible) 8.dp else 18.dp)) {
                 when {
                     detail != null -> {
-                        BackLink(if (detail == ProgressionPage.Notices) "Volver" else "Volver a Inicio") { progressionPage = null }
+                        if (missionsVisible) {
+                            TextButton(onClick = { progressionPage = null }) {
+                                Label("‹  Volver a Inicio", 13, MissionBoardColor.Active, FontWeight.Black)
+                            }
+                        } else {
+                            BackLink(if (detail == ProgressionPage.Notices) "Volver" else "Volver a Inicio") { progressionPage = null }
+                        }
                         when (detail) {
                             ProgressionPage.Energy -> EnergyCheckout(demoEnergy) { demoEnergy += it }
                             ProgressionPage.Missions -> MissionCatalog(player, session, demoPoints, demoMarks.toSet()) { key, points ->
@@ -1525,10 +1540,37 @@ private fun CheckoutLine(label: String, value: String) {
     }
 }
 
+private object MissionBoardColor {
+    val Background = Color(0xFF171931)
+    val Panel = Color(0xFF242646)
+    val Hero = Color(0xFF312B5F)
+    val Control = Color(0xFF2A2B52)
+    val Stroke = Color(0xFF535386)
+    val Track = Color(0xFF494176)
+    val Active = Color(0xFFCDBCFF)
+    val Secondary = Color(0xFFC9CBE3)
+    val Reward = Color(0xFFFFD771)
+    val Complete = Color(0xFF6DE8BC)
+    val Error = Color(0xFFFFA2AA)
+}
+
+private enum class MissionBoard(val label: String) { Daily("Diarios"), Milestones("Hitos") }
+
+private val MissionPanelShape = RoundedCornerShape(7.dp)
+
+private fun Modifier.missionPanel(fill: Color, border: Color = MissionBoardColor.Stroke): Modifier =
+    clip(MissionPanelShape).background(fill).border(1.dp, border, MissionPanelShape)
+
+@Composable
+private fun MissionCounter(value: String, size: Int, color: Color, modifier: Modifier = Modifier) {
+    Text(value, modifier = modifier, fontSize = size.sp, lineHeight = (size * 1.25f).sp,
+        color = color, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+}
+
 private enum class MissionStatus(val label: String, val tone: Color) {
-    Complete("Completado", Mint),
-    Pending("Pendiente", Purple),
-    Unavailable("Validación pendiente", Slate),
+    Complete("Completado", MissionBoardColor.Complete),
+    Pending("Pendiente", MissionBoardColor.Active),
+    Unavailable("Validación pendiente", MissionBoardColor.Secondary),
 }
 
 private data class Mission(val id: String, val title: String, val detail: String, val points: Int, val status: MissionStatus)
@@ -1573,43 +1615,133 @@ private fun MissionCatalog(player: Player, session: SessionModel, points: Int, m
         Mission("H02", "Elige tu estilo de juego", "Guarda un estilo válido en tu perfil.", 25, status(player.style.isNotBlank())),
     )
 
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Label("Retos diarios", 24, weight = FontWeight.Black)
-        val complete = daily.count { it.status == MissionStatus.Complete }
-        Label("$complete de ${daily.size} completados · Día de Lima", 14, Slate)
-        val tested = daily.count { "$date-${it.id}" in marked }
-        Label("Maqueta · $tested/7 probados hoy · $points puntos de prueba", 13, Purple, FontWeight.Black)
-        daily.forEach { mission ->
-            val key = "$date-${mission.id}"
+    var board by rememberSaveable { mutableStateOf(MissionBoard.Daily) }
+    val current = if (board == MissionBoard.Daily) daily else unique
+    val period = if (board == MissionBoard.Daily) date.toString() else "único"
+    val complete = current.count { it.status == MissionStatus.Complete }
+    val tested = current.filter { "$period-${it.id}" in marked }
+    val demoOnly = tested.count { it.status != MissionStatus.Complete }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        MissionScoreboard(board, current.size, complete, demoOnly)
+        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            MissionBoard.entries.forEach { option ->
+                val chosen = board == option
+                Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(6.dp))
+                    .background(if (chosen) MissionBoardColor.Active else MissionBoardColor.Panel)
+                    .selectable(selected = chosen, role = Role.Tab, onClick = { board = option })
+                    .padding(horizontal = 8.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+                    Label(option.label, 14, if (chosen) MissionBoardColor.Background else MissionBoardColor.Secondary, FontWeight.Black)
+                }
+            }
+        }
+        Column(Modifier.padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            MissionCounter("MODO DEMO", 10, MissionBoardColor.Active)
+            Label("${tested.size}/${current.size} probados · $points pts de prueba acumulados", 12, MissionBoardColor.Secondary)
+        }
+        current.forEach { mission ->
+            val key = "$period-${mission.id}"
             MissionCard(mission, key in marked) { simulate(key, mission.points) }
         }
-        Label("Hitos únicos", 19, weight = FontWeight.Black)
-        unique.forEach { mission ->
-            val key = "único-${mission.id}"
-            MissionCard(mission, key in marked) { simulate(key, mission.points) }
-        }
-        session.error?.let { Label(it, 13, Rose) }
+        session.error?.let { Label(it, 13, MissionBoardColor.Error) }
         TextButton(enabled = !session.busy, onClick = session::refresh) {
-            Label("Actualizar progreso", 14, Purple, FontWeight.Black)
+            Label("Actualizar progreso", 14, MissionBoardColor.Active, FontWeight.Black)
+        }
+    }
+}
+
+@Composable
+private fun MissionScoreboard(board: MissionBoard, total: Int, complete: Int, demoOnly: Int) {
+    Box(Modifier.fillMaxWidth().missionPanel(MissionBoardColor.Hero, MissionBoardColor.Active.copy(alpha = .58f))) {
+        Canvas(Modifier.matchParentSize()) {
+            val left = size.width * .66f
+            val top = -26.dp.toPx()
+            val width = size.width * .39f
+            val height = 141.dp.toPx()
+            val right = left + width
+            val bottom = top + height
+            val middle = top + height / 2
+            val inset = width * .14f
+            val court = Path().apply {
+                addRect(Rect(left, top, right, bottom))
+                addRect(Rect(left + inset, top, right - inset, bottom))
+                moveTo(left, middle)
+                lineTo(right, middle)
+                moveTo(left + width / 2, middle)
+                lineTo(left + width / 2, bottom)
+            }
+            drawPath(court, MissionBoardColor.Active.copy(alpha = .25f), style = Stroke(1.5.dp.toPx()))
+        }
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val daily = board == MissionBoard.Daily
+            MissionCounter(if (daily) "REINICIO A MEDIANOCHE · LIMA" else "RECOMPENSAS POR ÚNICA VEZ",
+                10, MissionBoardColor.Active)
+            Label(if (daily) "Retos diarios" else "Hitos únicos", 29, Color.White, FontWeight.Black,
+                Modifier.semantics { heading() })
+            Row(Modifier.clearAndSetSemantics { contentDescription = "$complete de $total completados" },
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                MissionCounter("$complete/$total", 22, MissionBoardColor.Reward)
+                Label("completados", 13, MissionBoardColor.Secondary, FontWeight.Black)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                repeat(total) { index ->
+                    val tint = when {
+                        index < complete -> MissionBoardColor.Reward
+                        index < complete + demoOnly -> MissionBoardColor.Active
+                        else -> MissionBoardColor.Track
+                    }
+                    Box(Modifier.weight(1f).height(8.dp).background(tint, RoundedCornerShape(2.dp)))
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun MissionCard(mission: Mission, simulated: Boolean, simulate: () -> Unit) {
-    Sheet(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Label(mission.title, 15, weight = FontWeight.Black)
-            Label(mission.detail, 13, Slate)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Label(if (simulated) "Simulado" else mission.status.label, 11, mission.status.tone, FontWeight.Black,
-                    Modifier.background(mission.status.tone.copy(alpha = .10f), CircleShape)
-                        .padding(horizontal = 8.dp, vertical = 4.dp))
-                Label("+${mission.points} pts rank", 11, Purple, FontWeight.Black)
+    val tone = mission.status.tone
+    Column(Modifier.fillMaxWidth().missionPanel(MissionBoardColor.Panel).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+            Box(Modifier.size(36.dp).missionPanel(tone.copy(alpha = .12f), tone.copy(alpha = .46f)),
+                contentAlignment = Alignment.Center) { Glyph(missionIcon(mission.id), 19, tone) }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Label(mission.title, 16, Color.White, FontWeight.Black)
+                Label(mission.detail, 13, MissionBoardColor.Secondary)
             }
-            if (!simulated) TextButton(onClick = simulate) { Label("Simular finalización", 12, Purple, FontWeight.Black) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+            MissionCounter("+${mission.points} pts rank", 11, MissionBoardColor.Reward,
+                Modifier.background(MissionBoardColor.Reward.copy(alpha = .12f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 7.dp, vertical = 5.dp))
+            Label(mission.status.label, 12, tone, FontWeight.Black)
+        }
+        if (simulated) {
+            Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                Label("✓ Simulación completada", 12, MissionBoardColor.Active, FontWeight.Black)
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).missionPanel(MissionBoardColor.Control)
+                .clickable(role = Role.Button, onClick = simulate).padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically) {
+                Glyph(R.drawable.icon_chevronright, 14, MissionBoardColor.Active)
+                Label("Simular finalización", 12, MissionBoardColor.Active, FontWeight.Black)
+            }
         }
     }
+}
+
+private fun missionIcon(id: String): Int = when (id) {
+    "D01" -> R.drawable.icon_chart
+    "D02" -> R.drawable.icon_paddle
+    "D04" -> R.drawable.icon_activity
+    "D08", "D11" -> R.drawable.icon_users
+    "D09" -> R.drawable.icon_clock
+    "D10" -> R.drawable.icon_trophy
+    "H01" -> R.drawable.icon_lock
+    "H02" -> R.drawable.icon_target
+    else -> R.drawable.icon_medal
 }
 
 @Composable
