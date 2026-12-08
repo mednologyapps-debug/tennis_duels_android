@@ -419,7 +419,6 @@ private fun Dashboard(player: Player, session: SessionModel) {
     var missionRanked by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var sentAt by remember { mutableStateOf<java.time.Instant?>(null) }
     var progressionPage by rememberSaveable { mutableStateOf<ProgressionPage?>(null) }
-    var demoEnergy by rememberSaveable { mutableIntStateOf(5) }
     var demoMarks by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val notices = remember { mutableStateListOf<DuelNotice>() }
     val fingerprints = remember { mutableMapOf<Int, String>() }
@@ -440,9 +439,12 @@ private fun Dashboard(player: Player, session: SessionModel) {
         }
     }
     LaunchedEffect(foreground) {
+        if (foreground) session.observeDuelChanges()
+    }
+    LaunchedEffect(foreground) {
         if (foreground) while (true) {
-            kotlinx.coroutines.delay(25_000)
             session.checkForDuelNotices()
+            kotlinx.coroutines.delay(25_000)
         }
     }
     LaunchedEffect(session.duels, session.ranking != null) {
@@ -565,7 +567,7 @@ private fun Dashboard(player: Player, session: SessionModel) {
                             BackLink(if (detail == ProgressionPage.Notices) "Volver" else "Volver a Inicio") { progressionPage = null }
                         }
                         when (detail) {
-                            ProgressionPage.Energy -> EnergyCheckout(demoEnergy) { demoEnergy += it }
+                            ProgressionPage.Energy -> EnergyDetails(session)
                             ProgressionPage.Missions -> MissionCatalog(player, session, demoMarks.toSet(),
                                 goBack = { progressionPage = null }, openDestination = ::openMission) { key ->
                                 if (key !in demoMarks) demoMarks = ArrayList(demoMarks + key)
@@ -804,7 +806,7 @@ private fun Home(player: Player, session: SessionModel, go: (Tab) -> Unit, open:
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Metric("PUNTOS RANK", player.score.toString(), R.drawable.icon_trophy, Gold, Modifier.weight(1f))
                     Box(Modifier.width(1.dp).height(77.dp).background(Purple.copy(alpha = .10f)))
-                    Metric("ENERGÍA", "Recargar", R.drawable.icon_bolt, Blue, Modifier.weight(1f).clickable { open(ProgressionPage.Energy) })
+                    Metric("ENERGÍA", session.profile?.energy?.let { "${it.available}/${it.max}" } ?: "—", R.drawable.icon_bolt, Blue, Modifier.weight(1f).clickable { open(ProgressionPage.Energy) })
                     Box(Modifier.width(1.dp).height(77.dp).background(Purple.copy(alpha = .10f)))
                     Metric("RETOS DIARIOS", "Ver 7 retos", R.drawable.icon_calendarcheck, Mint, Modifier.weight(1f).clickable { open(ProgressionPage.Missions) })
                 }
@@ -1116,7 +1118,7 @@ private fun DuelTile(duel: Duel, userId: Int?, busy: Boolean, open: (Player) -> 
                 val color = if (won) Mint else Rose
                 Row(Modifier.fillMaxWidth().background(color.copy(alpha = .08f)).padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     Label(if (won) "Ganaste" else "Perdiste", 14, color, FontWeight.Black)
-                    Label(if (!duel.ranked) "Amistoso · sin puntos" else if (won) "+${duel.pointsWon} pts" else "−${duel.pointsLost} pts",
+                    Label(if (!duel.ranked) "Sin puntos" else if (won) "+${duel.pointsWon} pts" else "−${duel.pointsLost} pts",
                         13, color, FontWeight.Black)
                 }
             }
@@ -1141,21 +1143,22 @@ private fun DuelTile(duel: Duel, userId: Int?, busy: Boolean, open: (Player) -> 
                     DuelDetail(R.drawable.icon_trophy, "MODALIDAD", duel.mode, Modifier.weight(1f))
                 }
                 DuelDetail(R.drawable.icon_chart, "TIPO", duel.type)
+                duel.energyCost?.let { DuelDetail(R.drawable.icon_bolt, "ENERGÍA", it.toString(), subtitle = duel.energyDate.orEmpty()) }
                 if (duel.games.isEmpty()) DuelDetail(R.drawable.icon_mappin, "LUGAR", duel.venue, subtitle = duel.address)
             }
             val a = duel.actions
             if (a.any { it in setOf("accept", "cancel", "report", "confirm", "edit_report") } || duel.status == "accepted") {
                 HorizontalDivider(color = Purple.copy(alpha = .08f))
+                if ("accept" in a && duel.energy?.canAfford == false) {
+                    Label(duel.energy.reason ?: "No tienes energía suficiente para ese día.", 12, Rose,
+                        modifier = Modifier.padding(horizontal = 12.dp))
+                }
                 Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     when {
                         "accept" in a -> {
                             if ("reject" in a) DuelButton("Rechazar", busy, false) { act(DuelAction.Reject) }
-                            DuelButton("Aceptar reto", busy) { act(DuelAction.Accept) }
-                        }
-                        "cancel" in a -> {
-                            Label("Esperando respuesta del rival", 11, Purple, modifier = Modifier.weight(1f))
-                            DuelButton("Cancelar reto", busy, false) { act(DuelAction.Cancel) }
+                            DuelButton("Aceptar reto", busy || duel.energy?.canAfford == false) { act(DuelAction.Accept) }
                         }
                         "report" in a -> {
                             Label("¿Ya jugaron? Registra cómo terminó.", 11, Purple, modifier = Modifier.weight(1f))
@@ -1169,7 +1172,17 @@ private fun DuelTile(duel: Duel, userId: Int?, busy: Boolean, open: (Player) -> 
                             Label("Esperando confirmación del rival", 11, Purple, modifier = Modifier.weight(1f))
                             DuelButton("Editar", busy, false, action = report)
                         }
-                        else -> Label("Podrás registrar el resultado después de jugar.", 11, Purple)
+                        "cancel" !in a -> Label("Podrás registrar el resultado después de jugar.", 11, Purple)
+                        else -> Unit
+                    }
+                }
+                if ("cancel" in a) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val accepted = duel.status == "accepted"
+                        Label(if (accepted) "Duelo programado" else "Esperando respuesta del rival", 11, Purple,
+                            modifier = Modifier.weight(1f))
+                        DuelButton(if (accepted) "Cancelar duelo" else "Cancelar reto", busy, false) { act(DuelAction.Cancel) }
                     }
                 }
             }
@@ -1283,7 +1296,11 @@ private fun Challenge(player: Player, rival: Player, session: SessionModel, pref
     var mode by remember { mutableIntStateOf(0) }
     var type by remember { mutableIntStateOf(0) }
     var venue by remember { mutableIntStateOf(0) }
-    var wager by remember { mutableStateOf("50") }
+    var wager by remember { mutableStateOf("") }
+    var quote by remember { mutableStateOf<EnergyBalance?>(null) }
+    var energyError by remember { mutableStateOf<String?>(null) }
+    var checkingEnergy by remember { mutableStateOf(false) }
+    var retryEnergy by remember { mutableIntStateOf(0) }
     var date by remember { mutableStateOf(java.time.ZonedDateTime.now().plusHours(1).withSecond(0).withNano(0)) }
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -1293,13 +1310,41 @@ private fun Challenge(player: Player, rival: Player, session: SessionModel, pref
             val loaded = session.challengeOptions(rival)
             if (type == 0 && preferredRanked != null) {
                 val catalog = loaded.second
-                type = catalog.types.firstOrNull { (it.id in catalog.rankedTypes) == preferredRanked }?.id ?: 0
+                type = catalog.types.firstOrNull { it.code == if (preferredRanked) "ranked" else "friendly" }?.id ?: 0
             }
+            if (wager.isEmpty()) wager = loaded.second.minWager?.toString().orEmpty()
             options = loaded
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             failure = "No se pudo cargar la información del reto."
+        }
+    }
+
+    val zoneId = options?.second?.energyTimezone ?: session.profile?.energy?.timezone
+    val zone = zoneId?.let { runCatching { java.time.ZoneId.of(it) }.getOrNull() }
+    val scheduled = zone?.let { date.withZoneSameInstant(it) } ?: date
+    val day = zone?.let { scheduled.toLocalDate().toString() }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var active by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, _ -> active = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(day, active, retryEnergy, session.duels, session.profile?.energy) {
+        if (!active || day == null) return@LaunchedEffect
+        checkingEnergy = true
+        energyError = null
+        quote = null
+        try {
+            quote = session.energy(day)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            energyError = (error as? ApiError)?.message ?: "No se pudo consultar la energía para ese día."
+        } finally {
+            checkingEnergy = false
         }
     }
 
@@ -1331,9 +1376,15 @@ private fun Challenge(player: Player, rival: Player, session: SessionModel, pref
             } else CircularProgressIndicator(Modifier.size(24.dp).align(Alignment.CenterHorizontally), color = Purple)
         } else {
             val (rivalId, catalog) = loaded
-            val ranked = type == 0 || type in catalog.rankedTypes
-            val cap = maxOf(catalog.minWager, minOf(player.score, rival.score))
+            val selectedType = catalog.types.firstOrNull { it.id == type }
+            val ranked = selectedType?.ranked == true
+            val cap = maxOf(catalog.minWagerCap, minOf(player.score, rival.score))
+            val minimum = catalog.minWager
             val score = if (ranked) wager.toIntOrNull() else 0
+            val validWager = !ranked || (minimum != null && score != null && score >= minimum && score <= cap)
+            val energy = quote?.takeIf { !checkingEnergy && it.date == day }
+            val cost = selectedType?.energyCost
+            val affordable = cost != null && energy != null && cost <= energy.available
             if (ranked && score != null && score > 0) {
                 Sheet(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1344,7 +1395,7 @@ private fun Challenge(player: Player, rival: Player, session: SessionModel, pref
                 }
             } else if (type > 0 && !ranked) {
                 Sheet(Modifier.fillMaxWidth()) {
-                    Label("Partido amistoso: se registra el resultado sin mover puntos.", 13, Slate,
+                    Label("El resultado se registra sin mover puntos.", 13, Slate,
                         modifier = Modifier.padding(14.dp))
                 }
             }
@@ -1361,9 +1412,14 @@ private fun Challenge(player: Player, rival: Player, session: SessionModel, pref
                             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(36.dp).background(Purple.copy(alpha = .09f), RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center) {
-                                Glyph(if (option.id in catalog.rankedTypes) R.drawable.icon_chart else R.drawable.icon_users, 18)
+                                Glyph(if (option.ranked) R.drawable.icon_chart else R.drawable.icon_users, 18)
                             }
-                            Label(option.name, 14, weight = FontWeight.Black, modifier = Modifier.weight(1f))
+                            Column(Modifier.weight(1f)) {
+                                Label(option.name, 14, weight = FontWeight.Black)
+                                option.energyCost?.let {
+                                    Label(if (it == 0) "Sin costo de energía" else "Costo de energía: $it", 11, Slate)
+                                }
+                            }
                             RadioButton(selected = chosen, onClick = null, modifier = Modifier.padding(end = 6.dp))
                         }
                     }
@@ -1381,25 +1437,41 @@ private fun Challenge(player: Player, rival: Player, session: SessionModel, pref
                                     val picked = java.time.LocalDate.of(year, month + 1, day)
                                     android.app.TimePickerDialog(context, { _, hour, minute ->
                                         val time = java.time.LocalTime.of(hour, minute)
-                                        date = java.time.ZonedDateTime.of(picked, time, date.zone)
-                                    }, date.hour, date.minute, false).show()
-                                }, date.year, date.monthValue - 1, date.dayOfMonth).apply {
-                                    datePicker.minDate = System.currentTimeMillis()
+                                        date = java.time.ZonedDateTime.of(picked, time, scheduled.zone)
+                                    }, scheduled.hour, scheduled.minute, false).show()
+                                }, scheduled.year, scheduled.monthValue - 1, scheduled.dayOfMonth).apply {
+                                    datePicker.minDate = java.time.LocalDate.now(scheduled.zone)
+                                        .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
                                 }.show()
                             }.padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            Label(duelDate(date.toOffsetDateTime().toString()), 14)
+                            val format = java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+                            Label(scheduled.format(format), 14)
                             Glyph(R.drawable.icon_calendar, 16, Slate)
                         }
                     }
                     if (ranked) {
                         Field("Apuesta (pts)", "0", wager, { wager = it }, R.drawable.icon_coins, KeyboardType.Number)
-                        Label("Máximo $cap pts. Quien pierde nunca baja de 0.", 11, Slate)
+                        if (minimum != null) Label("Apuesta de $minimum a $cap pts.", 11, Slate)
+                    }
+                    when {
+                        zone == null -> Label("El servidor aún no proporciona la configuración de energía.", 12, Rose)
+                        energy != null -> {
+                            Label("Energía para ${energy.date}: ${energy.available}/${energy.max} · ${zone.id}", 13, Blue, FontWeight.Black)
+                            if (cost != null && cost > energy.available) {
+                                Label("Energía insuficiente para ese día. Necesitas $cost.", 12, Rose)
+                            }
+                        }
+                        energyError != null -> {
+                            Label(energyError.orEmpty(), 12, Rose)
+                            TextButton(onClick = { retryEnergy++ }) { Label("Reintentar consulta de energía", 12, Purple) }
+                        }
+                        else -> Label("Consultando energía…", 12, Slate)
                     }
                     session.error?.let { Label(it, 13, Rose) }
                     Primary(if (session.busy) "Enviando…" else "Enviar reto",
                         !session.busy && mode > 0 && venue > 0 && type > 0 &&
-                        date.toInstant().isAfter(java.time.Instant.now()) && score != null && score in 0..cap) {
+                        date.toInstant().isAfter(java.time.Instant.now()) && validWager && affordable) {
                         score?.let {
                             val scheduled = date.toInstant()
                             session.challenge(rivalId, mode, venue, type, scheduled, it) { done(scheduled) }
@@ -1478,62 +1550,24 @@ private fun ChallengeChoice(title: String, icon: Int, options: List<Choice>, sel
 }
 
 private enum class ProgressionPage { Energy, Missions, Notices }
-private enum class TopUpStep { Packs, Review, Complete }
-
 @Composable
-private fun EnergyCheckout(energy: Int, credit: (Int) -> Unit) {
-    var step by rememberSaveable { mutableStateOf(TopUpStep.Packs) }
-    var amount by rememberSaveable { mutableIntStateOf(3) }
+private fun EnergyDetails(session: SessionModel) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Label("Recargar energía", 24, weight = FontWeight.Black)
-        Label("Saldo de prueba: $energy / 10 · Sin cobros", 13, Purple, FontWeight.Black)
-        Sheet(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
-                when (step) {
-                    TopUpStep.Packs -> {
-                        Label("Elige una recarga", 17, weight = FontWeight.Black)
-                        listOf(1, 3, 5).forEach { pack ->
-                            val chosen = amount == pack
-                            val shape = RoundedCornerShape(12.dp)
-                            Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clip(shape)
-                                .background(if (chosen) Purple.copy(alpha = .08f) else Color.White)
-                                .border(1.dp, if (chosen) Purple else Slate.copy(alpha = .12f), shape)
-                                .clickable { amount = pack }.padding(horizontal = 13.dp),
-                                horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Glyph(R.drawable.icon_bolt, 19, Blue)
-                                Label("+$pack energía", 15, weight = FontWeight.Black, modifier = Modifier.weight(1f))
-                                RadioButton(selected = chosen, onClick = null)
-                            }
-                        }
-                        Primary("Continuar", energy + amount <= 10) { step = TopUpStep.Review }
-                    }
-                    TopUpStep.Review -> {
-                        Label("Resumen de compra", 17, weight = FontWeight.Black)
-                        CheckoutLine("Recarga", "+$amount energía")
-                        CheckoutLine("Método de pago", "Pendiente de integración")
-                        CheckoutLine("Total a cobrar en demo", "0")
-                        Primary("Simular compra", energy + amount <= 10) {
-                            credit(amount)
-                            step = TopUpStep.Complete
-                        }
-                        TextButton(onClick = { step = TopUpStep.Packs }) { Label("Cambiar recarga", 14, Purple, FontWeight.Black) }
-                    }
-                    TopUpStep.Complete -> {
-                        Label("Simulación completada", 20, weight = FontWeight.Black)
-                        Label("Probaste una recarga de $amount unidades. Tu saldo de prueba ahora es $energy.", 14, Slate)
-                        Primary("Ver recargas", true) { step = TopUpStep.Packs }
-                    }
+        Label("Energía diaria", 24, weight = FontWeight.Black)
+        val energy = session.profile?.energy
+        if (energy != null) {
+            Sheet(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Label("${energy.available}/${energy.max} disponibles", 20, Blue, FontWeight.Black)
+                    Label("Pendiente: ${energy.pending} · Reservada: ${energy.reserved} · Consumida: ${energy.consumed}", 14, Slate)
+                    Label("Se renueva a medianoche (${energy.timezone}).", 13, Slate)
                 }
             }
+        } else {
+            Label("No se pudo consultar la energía.", 14, Slate)
         }
-    }
-}
-
-@Composable
-private fun CheckoutLine(label: String, value: String) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Label(label, 13, Slate, FontWeight.Black, Modifier.weight(1f))
-        Label(value, 13, weight = FontWeight.Black, modifier = Modifier.weight(1f), align = TextAlign.End)
+        session.error?.let { Label(it, 13, Rose) }
+        TextButton(enabled = !session.busy, onClick = session::refresh) { Label("Actualizar energía", 14, Purple) }
     }
 }
 
@@ -1589,7 +1623,7 @@ private fun MissionCatalog(player: Player, session: SessionModel, marked: Set<St
     }
     val daily = listOf(
         Mission("D01", "Completa un duelo rankeado", "Termina un duelo rankeado y confirma el resultado.", 15, status(today.any { it.ranked })),
-        Mission("D02", "Completa un duelo amistoso", "Termina un amistoso y confirma el resultado.", 15, status(today.any { it.friendly })),
+        Mission("D02", "Completa un duelo amistoso", "Termina un amistoso y confirma el resultado.", 15, status(today.any { it.typeCode == "friendly" })),
         Mission("D04", "Entrena durante 20 minutos", "Registra un entrenamiento de al menos 20 minutos.", 15, status(null)),
         Mission("D08", "Agrega un nuevo amigo", "La primera solicitud de amistad entre ambas cuentas debe estar aceptada.", 5, status(null)),
         Mission("D09", "Completa un partido sin abandonar", "Termina un partido confirmado y sin sanción.", 15, status(null)),

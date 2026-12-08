@@ -11,7 +11,13 @@ import org.json.JSONObject
 import org.json.JSONArray
 import java.time.Instant
 
-internal data class Profile(val email: String, val player: Player?, val userId: Int?)
+internal data class Profile(val email: String, val player: Player?, val userId: Int?, val energy: EnergyBalance?)
+internal data class EnergyBalance(
+    val date: String, val max: Int, val available: Int, val pending: Int, val reserved: Int, val consumed: Int,
+    val timezone: String, val resetsAt: String,
+)
+internal data class DuelEnergy(val cost: Int, val date: String, val canAfford: Boolean, val reason: String?)
+internal data class MatchType(val id: Int, val name: String, val code: String?, val ranked: Boolean, val energyCost: Int?)
 internal data class Choice(val id: Int, val name: String)
 internal data class Player(
     val id: Int,
@@ -57,7 +63,8 @@ internal data class Duel(
     val address: String, val mode: String, val setsToWin: Int, val type: String, val ranked: Boolean,
     val wager: Int, val date: String, val updated: String, val games: List<Game>, val winnerId: Int?,
     val pointsWon: Int, val pointsLost: Int, val actions: Set<String>,
-    val completedAt: String = "", val friendly: Boolean = false,
+    val completedAt: String = "", val typeCode: String? = null,
+    val energyDate: String? = null, val energyCost: Int? = null, val energy: DuelEnergy? = null,
 ) {
     val pending get() = actions.any { it in setOf("accept", "report", "confirm") }
     val done get() = status in setOf("completed", "rejected", "cancelled")
@@ -73,8 +80,16 @@ internal data class Duel(
     }
 }
 
-internal data class Catalog(val modes: List<Choice>, val venues: List<Choice>, val types: List<Choice>,
-    val rankedTypes: Set<Int>, val minWager: Int)
+internal data class Catalog(val modes: List<Choice>, val venues: List<Choice>, val types: List<MatchType>,
+    val minWagerCap: Int, val minWager: Int?, val energyTimezone: String?)
+
+private fun JSONObject.optionalInt(key: String): Int? = if (isNull(key)) null else getInt(key)
+private fun JSONObject.optionalText(key: String): String? = if (isNull(key)) null else getString(key)
+
+private fun JSONObject.readEnergy() = EnergyBalance(
+    getString("date"), getInt("max"), getInt("available"), getInt("pending"), getInt("reserved"), getInt("consumed"),
+    getString("timezone"), getString("resets_at"),
+)
 
 private fun JSONObject.readPlayer(): Player {
     val level = optJSONObject("level")
@@ -117,8 +132,11 @@ internal class TennisApi(baseUrl: String) {
     suspend fun profile(token: String): Profile {
         val data = request("profile", token = token)
         return Profile(data.getString("email"), data.optJSONObject("player")?.readPlayer(),
-            if (data.isNull("id")) null else data.optInt("id"))
+            data.optionalInt("id"), data.optJSONObject("energy")?.readEnergy())
     }
+
+    suspend fun energy(token: String, date: String? = null): EnergyBalance =
+        request("energy", token, day = date).readEnergy()
 
     suspend fun register(email: String, password: String, confirmation: String): String =
         request("register", data = JSONObject()
@@ -168,7 +186,10 @@ internal class TennisApi(baseUrl: String) {
             if (item.isNull("winner_id")) null else item.optInt("winner_id"),
             item.optInt("points_won"), item.optInt("points_lost"),
             actions?.keys()?.asSequence()?.filter { actions.optBoolean(it) }?.toSet().orEmpty(),
-            item.optString("completed_at"), type?.has("affects_score") == true && !type.optBoolean("affects_score"))
+            item.optString("completed_at"), type?.optionalText("code"), item.optionalText("energy_date"),
+            type?.optionalInt("energy_cost"), item.optJSONObject("energy")?.let {
+                DuelEnergy(it.getInt("cost"), it.getString("date"), it.getBoolean("can_afford"), it.optionalText("reason"))
+            })
     }
 
     suspend fun transition(id: Int, action: DuelAction, token: String) {
@@ -187,9 +208,12 @@ internal class TennisApi(baseUrl: String) {
     suspend fun catalog(token: String): Catalog {
         val data = request("duels/catalog", token)
         fun choices(name: String) = data.objects(name).map { Choice(it.getInt("id"), it.getString("name")) }
-        return Catalog(choices("modalities"), choices("venues"), choices("match_types"),
-            data.objects("match_types").filter { it.optBoolean("affects_score") }.map { it.getInt("id") }.toSet(),
-            data.optJSONObject("rules")?.optInt("min_wager_cap") ?: 0)
+        val rules = data.optJSONObject("rules")
+        return Catalog(choices("modalities"), choices("venues"), data.objects("match_types").map {
+            MatchType(it.getInt("id"), it.getString("name"), it.optionalText("code"),
+                it.optBoolean("affects_score"), it.optionalInt("energy_cost"))
+        }, rules?.optInt("min_wager_cap") ?: 0, rules?.optionalInt("min_wager"),
+            rules?.optJSONObject("energy")?.optionalText("timezone"))
     }
 
     suspend fun createDuel(rivalId: Int, mode: Int, venue: Int, type: Int, date: Instant, wager: Int, token: String) {
@@ -197,16 +221,60 @@ internal class TennisApi(baseUrl: String) {
             .put("venue_id", venue).put("match_type_id", type).put("scheduled_at", date.toString()).put("wagered_score", wager))
     }
 
+    suspend fun watchDuelChanges(url: String, userId: Int, token: String, onChange: suspend () -> Unit) {
+        val events = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.BUFFERED)
+        val socket = client.newWebSocket(Request.Builder().url(url).build(), object : okhttp3.WebSocketListener() {
+            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                if (events.trySend(text).isFailure) webSocket.cancel()
+            }
+
+            override fun onClosing(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
+                events.close()
+            }
+
+            override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) {
+                events.close(t)
+            }
+        })
+        val channel = "private-App.Models.User.$userId"
+        fun send(event: String, data: JSONObject) {
+            if (!socket.send(JSONObject().put("event", event).put("data", data).toString())) {
+                throw ApiError("No se pudo conectar al canal de retos.")
+            }
+        }
+        try {
+            for (message in events) {
+                val event = JSONObject(message)
+                when (event.optString("event")) {
+                    "pusher:connection_established" -> {
+                        val socketId = JSONObject(event.getString("data")).getString("socket_id")
+                        val auth = request("broadcasting/auth", token,
+                            JSONObject().put("socket_id", socketId).put("channel_name", channel)).getString("auth")
+                        send("pusher:subscribe", JSONObject().put("channel", channel).put("auth", auth))
+                    }
+                    "pusher:ping" -> send("pusher:pong", JSONObject())
+                    "duel.changed", "pusher_internal:subscription_succeeded" ->
+                        if (event.optString("channel") == channel) onChange()
+                    "pusher:error" -> throw ApiError("No se pudo conectar al canal de retos.")
+                }
+            }
+        } finally {
+            socket.cancel()
+            events.cancel()
+        }
+    }
+
     suspend fun logout(token: String) {
         request("logout", token, JSONObject())
     }
 
     private suspend fun request(path: String, token: String? = null, data: JSONObject? = null,
-        method: String = if (data == null) "GET" else "POST"): JSONObject =
+        method: String = if (data == null) "GET" else "POST", day: String? = null): JSONObject =
         withContext(Dispatchers.IO) {
             val server = base ?: throw ApiError("Configura la URL de la API para continuar.")
             val url = server.newBuilder()
                 .encodedPath(server.encodedPath.trimEnd('/') + "/" + path)
+                .apply { if (day != null) addQueryParameter("date", day) }
                 .build()
             val request = Request.Builder().url(url).header("Accept", "application/json")
             if (token != null) request.header("Authorization", "Bearer $token")
@@ -221,8 +289,9 @@ internal class TennisApi(baseUrl: String) {
                         403, 409, 422 -> {
                             val failure = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
                             val errors = failure?.optJSONObject("errors")
-                            val firstField = errors?.keys()?.asSequence()?.firstOrNull()
-                            firstField?.let { errors?.optJSONArray(it)?.optString(0)?.takeIf(String::isNotBlank) }
+                            val fields = sequenceOf("energy", "wagered_score") +
+                                (errors?.keys()?.asSequence() ?: emptySequence())
+                            fields.firstNotNullOfOrNull { errors?.optJSONArray(it)?.optString(0)?.takeIf(String::isNotBlank) }
                                 ?: failure?.optString("message")?.takeIf(String::isNotBlank) ?: "Revisa los datos ingresados."
                         }
                         429 -> "Demasiados intentos. Prueba en un minuto."

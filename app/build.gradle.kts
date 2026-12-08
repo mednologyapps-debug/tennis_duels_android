@@ -6,6 +6,8 @@ plugins {
 
 val apiBaseUrl = providers.gradleProperty("TENNIS_DUELS_API_URL").orElse("").get()
 
+val reverbUrl = providers.gradleProperty("TENNIS_DUELS_REVERB_URL").orElse("").get()
+
 android {
     namespace = "com.mednologyapps.tennisduels"
     compileSdk = 35
@@ -18,6 +20,8 @@ android {
         versionName = "0.1.0"
         val escapedUrl = apiBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
         buildConfigField("String", "API_BASE_URL", "\"$escapedUrl\"")
+        val escapedReverb = reverbUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "REVERB_URL", "\"$escapedReverb\"")
     }
 
     buildFeatures {

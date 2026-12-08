@@ -143,19 +143,43 @@ internal class SessionModel : ViewModel() {
         }
     }
 
+    suspend fun energy(day: String): EnergyBalance {
+        val active = token ?: throw ApiError("Tu sesión expiró.")
+        return api.energy(active, day)
+    }
+
+    suspend fun observeDuelChanges() {
+        val active = token ?: return
+        val userId = profile?.userId ?: return
+        val url = BuildConfig.REVERB_URL.trim()
+        val uri = runCatching { java.net.URI(url) }.getOrNull()
+        if (uri?.scheme != "wss" || uri.host == null || uri.userInfo != null) return
+        while (token == active) {
+            try {
+                api.watchDuelChanges(url, userId, active) { checkForDuelNotices() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Foreground polling continues while the connection is unavailable.
+            }
+            kotlinx.coroutines.delay(10_000)
+        }
+    }
+
     suspend fun checkForDuelNotices() {
         val active = token ?: return
         if (ranking == null || busy) return
         val reference = duels
+        val profileEnergy = profile?.energy
         try {
             val updated = api.duels(active)
-            if (token != active || busy || duels !== reference || updated == reference) return
+            val account = api.profile(active)
+            if (token != active || busy || duels !== reference || profile?.energy != profileEnergy) return
             duels = updated
-            val latestSummary = api.summary(active)
-            val latestProfile = api.profile(active)
-            if (token == active && !busy && duels === updated) {
-                summary = latestSummary
-                profile = latestProfile
+            profile = account
+            if (updated != reference) {
+                val latestSummary = api.summary(active)
+                if (token == active && !busy && duels === updated) summary = latestSummary
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
