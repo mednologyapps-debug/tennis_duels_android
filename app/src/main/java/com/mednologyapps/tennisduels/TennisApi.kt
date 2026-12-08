@@ -64,10 +64,10 @@ internal data class Duel(
     val wager: Int, val date: String, val updated: String, val games: List<Game>, val winnerId: Int?,
     val pointsWon: Int, val pointsLost: Int, val actions: Set<String>,
     val completedAt: String = "", val typeCode: String? = null,
-    val energyDate: String? = null, val energyCost: Int? = null, val energy: DuelEnergy? = null,
+    val energyDate: String? = null, val energyCost: Int? = null, val energy: DuelEnergy? = null, val reportDeadlineAt: String? = null,
 ) {
-    val pending get() = actions.any { it in setOf("accept", "report", "confirm") }
-    val done get() = status in setOf("completed", "rejected", "cancelled")
+    val pending get() = !done && actions.any { it in setOf("accept", "report", "confirm") }
+    val done get() = status in setOf("completed", "rejected", "cancelled", "expired")
     val statusText get() = when (status) {
         "pending" -> "Pendiente"
         "accepted" -> if ("report" in actions) "Por registrar" else "Programado"
@@ -76,6 +76,7 @@ internal data class Duel(
         "completed" -> "Finalizado"
         "rejected" -> "Rechazado"
         "cancelled" -> "Cancelado"
+        "expired" -> "Vencido"
         else -> "Reto"
     }
 }
@@ -189,7 +190,7 @@ internal class TennisApi(baseUrl: String) {
             item.optString("completed_at"), type?.optionalText("code"), item.optionalText("energy_date"),
             type?.optionalInt("energy_cost"), item.optJSONObject("energy")?.let {
                 DuelEnergy(it.getInt("cost"), it.getString("date"), it.getBoolean("can_afford"), it.optionalText("reason"))
-            })
+            }, item.optionalText("report_deadline_at"))
     }
 
     suspend fun transition(id: Int, action: DuelAction, token: String) {

@@ -17,6 +17,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -31,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -407,6 +410,7 @@ private enum class Tab(val label: String, val icon: Int) {
     Tournaments("Torneos", R.drawable.icon_trophy),
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Dashboard(player: Player, session: SessionModel) {
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
@@ -559,59 +563,73 @@ private fun Dashboard(player: Player, session: SessionModel) {
         }
         key(routeKey) {
             val scroll = if (showingDetail) rememberScrollState() else baseScroll
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                when {
-                    detail != null -> {
-                        if (detail != ProgressionPage.Missions) {
+            val refreshScope = rememberCoroutineScope()
+            var pulling by remember { mutableStateOf(false) }
+            PullToRefreshBox(
+                isRefreshing = pulling,
+                onRefresh = {
+                    if (!pulling && !session.busy) {
+                        pulling = true
+                        refreshScope.launch {
+                            try { session.refreshFromGesture(energyOnly = detail == ProgressionPage.Energy) }
+                            finally { pulling = false }
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    when {
+                        detail != null -> {
                             BackLink(if (detail == ProgressionPage.Notices) "Volver" else "Volver a Inicio") { progressionPage = null }
-                        }
-                        when (detail) {
-                            ProgressionPage.Energy -> EnergyDetails(session)
-                            ProgressionPage.Missions -> MissionCatalog(player, session, demoMarks.toSet(),
-                                goBack = { progressionPage = null }, openDestination = ::openMission) { key ->
-                                if (key !in demoMarks) demoMarks = ArrayList(demoMarks + key)
+                            when (detail) {
+                                ProgressionPage.Energy -> EnergyDetails(session)
+                                ProgressionPage.Missions -> MissionCatalog(player, session, demoMarks.toSet(),
+                                    openDestination = ::openMission) { key ->
+                                    if (key !in demoMarks) demoMarks = ArrayList(demoMarks + key)
+                                }
+                                ProgressionPage.Notices -> NotificationInbox(notices, foreground, { openNotice(it) }, {
+                                    for (index in notices.indices) notices[index] = notices[index].copy(read = true)
+                                }) { title, body ->
+                                    addNotice(DuelNotice(java.util.UUID.randomUUID().toString(), "Prueba · $title", body, null))
+                                }
                             }
-                            ProgressionPage.Notices -> NotificationInbox(notices, foreground, { openNotice(it) }, {
-                                for (index in notices.indices) notices[index] = notices[index].copy(read = true)
-                            }) { title, body ->
-                                addNotice(DuelNotice(java.util.UUID.randomUUID().toString(), "Prueba · $title", body, null))
-                            }
                         }
-                    }
-                    result != null -> {
-                        BackLink("Volver a Retos", !session.busy) { reporting = null }
-                        ResultEditor(result, session) { reporting = null }
-                    }
-                    selected != null && submitted != null -> {
-                        ChallengeSent(selected, submitted, {
-                            showTab(Tab.Duels)
-                            duelGroup = DuelGroup.Active
-                        }) { sentAt = null; challenge = false }
-                    }
-                    selected != null && challenge -> {
-                        BackLink("Volver al perfil", !session.busy) { challenge = false }
-                        Challenge(player, selected, session, missionRanked) { sentAt = it }
-                    }
-                    selected != null -> {
-                        BackLink(if (tab == Tab.Duels) "Volver a Retos" else "Volver a Rivales") { rival = null }
-                        Hero(selected, selected.rank)
-                        PlayerDetails(player, selected)
-                        if (selected.id != player.id) Primary("Retar 1 vs 1", true) { challenge = true }
-                    }
-                    else -> {
-                        ErrorState(session)
-                        if (session.busy && session.ranking == null) {
-                            CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).size(24.dp), color = Purple)
+                        result != null -> {
+                            BackLink("Volver a Retos", !session.busy) { reporting = null }
+                            ResultEditor(result, session) { reporting = null }
                         }
-                        when (tab) {
-                            Tab.Home -> Home(player, session, { showTab(it) }) { progressionPage = it }
-                            Tab.Ranking, Tab.Challenge -> RankingScreen(player, session.ranking) { rival = it }
-                            Tab.Duels -> Duels(session, duelGroup, { duelGroup = it }, { rival = it }, { reporting = it }) { duel, action ->
-                                if (action == DuelAction.Cancel || action == DuelAction.Reject) decision = duel to action
-                                else session.act(duel, action)
+                        selected != null && submitted != null -> {
+                            ChallengeSent(selected, submitted, {
+                                showTab(Tab.Duels)
+                                duelGroup = DuelGroup.Active
+                            }) { sentAt = null; challenge = false }
+                        }
+                        selected != null && challenge -> {
+                            BackLink("Volver al perfil", !session.busy) { challenge = false }
+                            Challenge(player, selected, session, missionRanked) { sentAt = it }
+                        }
+                        selected != null -> {
+                            BackLink(if (tab == Tab.Duels) "Volver a Retos" else "Volver a Rivales") { rival = null }
+                            Hero(selected, selected.rank)
+                            PlayerDetails(player, selected)
+                            if (selected.id != player.id) Primary("Retar 1 vs 1", true) { challenge = true }
+                        }
+                        else -> {
+                            ErrorState(session)
+                            if (session.busy && session.ranking == null) {
+                                CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).size(24.dp), color = Purple)
                             }
-                            Tab.Tournaments -> Unit
+                            when (tab) {
+                                Tab.Home -> Home(player, session, { showTab(it) }) { progressionPage = it }
+                                Tab.Ranking, Tab.Challenge -> RankingScreen(player, session.ranking) { rival = it }
+                                Tab.Duels -> Duels(session, duelGroup, { duelGroup = it }, { rival = it }, { reporting = it }) { duel, action ->
+                                    if (action == DuelAction.Cancel || action == DuelAction.Reject) decision = duel to action
+                                    else session.act(duel, action)
+                                }
+                                Tab.Tournaments -> Unit
+                            }
                         }
                     }
                 }
@@ -677,7 +695,7 @@ private fun ChallengeSent(selected: Player, sentAt: java.time.Instant, viewDuels
                 14, Slate, align = TextAlign.Center)
             Label(duelDate(sentAt.atOffset(java.time.ZoneOffset.UTC).toString()), 12, Purple, FontWeight.Black)
             Primary("Ver mis retos", true, viewDuels)
-            TextButton(onClick = back) { Label("Volver al perfil", 14, Purple, FontWeight.Black) }
+            BackLink("Volver al perfil", back = back)
         }
     }
 }
@@ -1004,7 +1022,31 @@ private fun CountryFlag(player: Player, width: Int, modifier: Modifier = Modifie
             }
         }
     } else {
-        Text(player.flag, modifier = modifier, fontSize = width.sp, maxLines = 1)
+        val code = player.countryCode.uppercase(Locale.ROOT)
+        if (code == "BR") {
+            Canvas(modifier.size(width.dp, (width * .67f).dp).clip(RoundedCornerShape(2.dp))) {
+                drawRect(Color(0xFF00963B))
+                val diamond = Path().apply {
+                    moveTo(size.width * .10f, center.y)
+                    lineTo(center.x, size.height * .10f)
+                    lineTo(size.width * .90f, center.y)
+                    lineTo(center.x, size.height * .90f)
+                    close()
+                }
+                drawPath(diamond, Color(0xFFFFDE00))
+                drawCircle(Color(0xFF172F82), radius = size.height * .23f)
+                val stripe = Path().apply {
+                    moveTo(size.width * .36f, size.height * .44f)
+                    quadraticTo(size.width * .53f, size.height * .44f, size.width * .64f, size.height * .57f)
+                }
+                val globe = Path().apply { addOval(androidx.compose.ui.geometry.Rect(center, size.height * .23f)) }
+                clipPath(globe) {
+                    drawPath(stripe, Color.White, style = Stroke(width = (size.height * .06f).coerceAtLeast(1f)))
+                }
+            }
+        } else if (code in Locale.getISOCountries()) {
+            Label(code, (width * .55f).toInt().coerceAtLeast(8), Slate, FontWeight.Black, modifier, 1)
+        }
     }
 }
 
@@ -1113,6 +1155,11 @@ private fun DuelTile(duel: Duel, userId: Int?, busy: Boolean, open: (Player) -> 
                     Label(duelDate(duel.updated, true), 9, Slate)
                 }
             }
+            if (duel.status == "expired") {
+                Label(if (duel.ranked) "No se registró un resultado. Ambos perdieron los puntos apostados."
+                    else "No se registró un resultado. El duelo no cuenta como jugado.", 13, Rose,
+                    modifier = Modifier.padding(14.dp))
+            }
             if (duel.status == "completed" && duel.winnerId != null && userId != null) {
                 val won = duel.winnerId == userId
                 val color = if (won) Mint else Rose
@@ -1138,6 +1185,9 @@ private fun DuelTile(duel: Duel, userId: Int?, busy: Boolean, open: (Player) -> 
             }
             Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 DuelDetail(R.drawable.icon_clock, "FECHA Y HORA", duelDate(duel.date))
+                if (duel.status == "accepted") duel.reportDeadlineAt?.let {
+                    DuelDetail(R.drawable.icon_clock, "PLAZO PARA REGISTRAR", duelDate(it))
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
                     DuelDetail(R.drawable.icon_coins, "APUESTA", if (duel.ranked) "${duel.wager} pts" else "Sin puntos", Modifier.weight(1f))
                     DuelDetail(R.drawable.icon_trophy, "MODALIDAD", duel.mode, Modifier.weight(1f))
@@ -1147,7 +1197,7 @@ private fun DuelTile(duel: Duel, userId: Int?, busy: Boolean, open: (Player) -> 
                 if (duel.games.isEmpty()) DuelDetail(R.drawable.icon_mappin, "LUGAR", duel.venue, subtitle = duel.address)
             }
             val a = duel.actions
-            if (a.any { it in setOf("accept", "cancel", "report", "confirm", "edit_report") } || duel.status == "accepted") {
+            if (!duel.done && (a.any { it in setOf("accept", "cancel", "report", "confirm", "edit_report") } || duel.status == "accepted")) {
                 HorizontalDivider(color = Purple.copy(alpha = .08f))
                 if ("accept" in a && duel.energy?.canAfford == false) {
                     Label(duel.energy.reason ?: "No tienes energía suficiente para ese día.", 12, Rose,
@@ -1567,7 +1617,14 @@ private fun EnergyDetails(session: SessionModel) {
             Label("No se pudo consultar la energía.", 14, Slate)
         }
         session.error?.let { Label(it, 13, Rose) }
-        TextButton(enabled = !session.busy, onClick = session::refresh) { Label("Actualizar energía", 14, Purple) }
+        Row(Modifier.heightIn(min = 44.dp).clip(CircleShape).background(Purple.copy(alpha = .09f))
+            .clickable(enabled = !session.busy, role = Role.Button, onClick = session::refreshEnergy)
+            .padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Label("↻", 17, Purple, FontWeight.Black, Modifier.clearAndSetSemantics {})
+            Label("Actualizar energía", 13, Purple, FontWeight.Black)
+        }
+        Label("Consulta tu saldo actual. La energía se repone automáticamente.", 12, Slate)
     }
 }
 
@@ -1593,7 +1650,7 @@ private data class Mission(val id: String, val title: String, val detail: String
 
 @Composable
 private fun MissionCatalog(player: Player, session: SessionModel, marked: Set<String>,
-    goBack: () -> Unit, openDestination: (MissionDestination) -> Unit, simulate: (String) -> Unit) {
+    openDestination: (MissionDestination) -> Unit, simulate: (String) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val claims = remember(context, player.id) {
         context.getSharedPreferences("tennisduels.demo.claims.${player.id}", android.content.Context.MODE_PRIVATE)
@@ -1645,17 +1702,8 @@ private fun MissionCatalog(player: Player, session: SessionModel, marked: Set<St
     val tested = current.count { "$period-${it.id}" in marked }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = goBack)
-                .semantics { contentDescription = "Volver a Inicio" }, contentAlignment = Alignment.Center) {
-                Canvas(Modifier.size(16.dp)) {
-                    drawLine(Purple, Offset(size.width * .65f, 0f), Offset(size.width * .25f, center.y), 2.dp.toPx())
-                    drawLine(Purple, Offset(size.width * .25f, center.y), Offset(size.width * .65f, size.height), 2.dp.toPx())
-                }
-            }
-            Label(if (isDaily) "Retos diarios" else "Hitos", 26, Ink, FontWeight.Black,
-                Modifier.semantics { heading() })
-        }
+        Label(if (isDaily) "Retos diarios" else "Hitos", 26, Ink, FontWeight.Black,
+            Modifier.semantics { heading() })
         Row(Modifier.fillMaxWidth().background(Glass.copy(alpha = .50f), RoundedCornerShape(16.dp))
             .padding(4.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             MissionBoard.entries.forEach { option ->
@@ -1703,9 +1751,6 @@ private fun MissionCatalog(player: Player, session: SessionModel, marked: Set<St
             }
         }
         session.error?.let { Label(it, 13, Rose) }
-        TextButton(enabled = !session.busy, onClick = session::refresh) {
-            Label("Actualizar progreso", 14, Purple, FontWeight.Black)
-        }
     }
     current.firstOrNull { it.id == detailId }?.let { mission ->
         val key = "$period-${mission.id}"

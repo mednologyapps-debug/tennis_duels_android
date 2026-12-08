@@ -14,6 +14,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -76,14 +78,10 @@ internal class SessionModel : ViewModel() {
             token = newToken
         } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
-            try {
-                api.logout(newToken)
-            } catch (cleanup: Exception) {
-                if (cleanup is CancellationException) throw cleanup
-            }
+            viewModelScope.launch { runCatching { api.logout(newToken) } }
             throw failure
         }
-        load(newToken)
+        load(newToken, reuseProfile = true)
     }
 
     fun complete(name: String, surname: String, gender: String, phone: String, country: String, style: Int) {
@@ -91,7 +89,7 @@ internal class SessionModel : ViewModel() {
         runRequest {
             api.complete(active, name.trim(), surname.trim(), gender, phone, country, style)
             profile = api.profile(active)
-            load(active)
+            load(active, reuseProfile = true)
         }
     }
 
@@ -100,14 +98,29 @@ internal class SessionModel : ViewModel() {
         runRequest { load(active) }
     }
 
-    private suspend fun load(active: String) {
+    fun refreshEnergy() {
+        viewModelScope.launch { refreshFromGesture(energyOnly = true) }
+    }
+
+    suspend fun refreshFromGesture(energyOnly: Boolean = false) {
+        val active = token ?: return
+        performRequest {
+            if (energyOnly) profile = api.profile(active) else load(active)
+        }
+    }
+
+    private suspend fun load(active: String, reuseProfile: Boolean = false) = coroutineScope {
         if (profile?.player == null) {
             styles = api.styles(active)
         } else {
-            duels = api.duels(active)
-            profile = api.profile(active)
-            ranking = api.ranking(active)
-            summary = api.summary(active)
+            val latestDuels = async { api.duels(active) }
+            val latestRanking = async { api.ranking(active) }
+            val latestSummary = async { api.summary(active) }
+            val latestProfile = if (reuseProfile) null else async { api.profile(active) }
+            ranking = latestRanking.await()
+            duels = latestDuels.await()
+            summary = latestSummary.await()
+            latestProfile?.let { profile = it.await() }
         }
     }
 
@@ -210,22 +223,24 @@ internal class SessionModel : ViewModel() {
     }
 
     private fun runRequest(action: suspend () -> Unit) {
+        viewModelScope.launch { performRequest(action) }
+    }
+
+    private suspend fun performRequest(action: suspend () -> Unit) {
         if (busy) return
         busy = true
         error = null
-        viewModelScope.launch {
-            try {
-                action()
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (failure: ApiError) {
-                if (failure.status == 401 && token != null) clearSession()
-                error = failure.message
-            } catch (_: Exception) {
-                error = "No pudimos conectar con Rivalia. Inténtalo de nuevo."
-            } finally {
-                busy = false
-            }
+        try {
+            action()
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: ApiError) {
+            if (failure.status == 401 && token != null) clearSession()
+            error = failure.message
+        } catch (_: Exception) {
+            error = "No pudimos conectar con Rivalia. Inténtalo de nuevo."
+        } finally {
+            busy = false
         }
     }
 }
